@@ -1,7 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createUser } from "@/lib/db";
+import { createUser, fetchUsersWithPins } from "@/lib/db";
 import { getApiSession, requireRole } from "@/lib/api-auth";
 import { USER_ROLES } from "@/types";
+
+export async function GET(request: NextRequest) {
+  try {
+    const session = getApiSession(request);
+    if (!session) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!requireRole(session, ["admin"])) {
+      return NextResponse.json(
+        { error: "Only admins can list users with credentials" },
+        { status: 403 }
+      );
+    }
+
+    const users = await fetchUsersWithPins();
+    return NextResponse.json(users);
+  } catch (error) {
+    console.error("GET /api/users error:", error);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {

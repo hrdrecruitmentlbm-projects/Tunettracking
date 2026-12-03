@@ -1,29 +1,30 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getApiSession } from "@/lib/api-auth";
 import { supabase } from "@/lib/supabase";
 
 // Online threshold: 1 minute since last heartbeat
 const ACTIVE_THRESHOLD_MS = 60 * 1000;
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-    const { user_id } = body as { user_id?: string };
+export async function POST(request: NextRequest) {
+  const session = getApiSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
-    if (!user_id || typeof user_id !== "string") {
-      return NextResponse.json(
-        { error: "user_id is required" },
-        { status: 400 }
-      );
+  try {
+    const body = (await request.json().catch(() => ({}))) as { user_id?: string };
+    if (body.user_id && body.user_id !== session.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { error } = await supabase
       .from("user_sessions")
-      .upsert({ user_id, last_seen: new Date().toISOString() });
+      .upsert({ user_id: session.userId, last_seen: new Date().toISOString() });
 
     if (error) {
       console.error("Heartbeat upsert error:", error);
       return NextResponse.json(
-        { error: "Heartbeat failed", detail: error.message },
+        { error: "Heartbeat failed" },
         { status: 500 }
       );
     }
@@ -38,7 +39,12 @@ export async function POST(request: Request) {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const session = getApiSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const thresholdIso = new Date(Date.now() - ACTIVE_THRESHOLD_MS).toISOString();
 
@@ -50,7 +56,7 @@ export async function GET() {
     if (error) {
       console.error("Active count error:", error);
       return NextResponse.json(
-        { error: "Failed to count active users", detail: error.message },
+        { error: "Failed to count active users" },
         { status: 500 }
       );
     }

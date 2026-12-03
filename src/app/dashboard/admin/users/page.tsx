@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { DashboardLayout } from "@/components/layout/dashboard-layout";
-import { fetchUsers, createUser, updateUser, deleteUser, deactivateUser } from "@/lib/db";
 import { ROLE_LABELS, User, USER_ROLES, UserRole } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,9 +73,19 @@ export default function AdminUsersPage() {
   const [showInactive, setShowInactive] = useState(false);
 
   const loadUsers = async () => {
-    const data = await fetchUsers();
-    setUsers(data);
-    setLoading(false);
+    try {
+      const res = await fetch("/api/users", { cache: "no-store" });
+      if (!res.ok) {
+        setUsers([]);
+        return;
+      }
+      const data = (await res.json()) as User[];
+      setUsers(Array.isArray(data) ? data : []);
+    } catch {
+      setUsers([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -122,8 +131,12 @@ export default function AdminUsersPage() {
 
     try {
       if (editingUser) {
-        const updated = await updateUser(editingUser.id, formData);
-        if (updated) {
+        const res = await fetch(`/api/users/${encodeURIComponent(editingUser.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(formData),
+        });
+        if (res.ok) {
           toast.success(COPY.pages.team.memberUpdated(formData.name));
           setDialogOpen(false);
           loadUsers();
@@ -131,8 +144,12 @@ export default function AdminUsersPage() {
           toast.error(COPY.pages.team.failedUpdateUser);
         }
       } else {
-        const created = await createUser(formData);
-        if (created) {
+        const res = await fetch("/api/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(formData),
+        });
+        if (res.ok) {
           toast.success(COPY.pages.team.memberAdded(formData.name));
           setDialogOpen(false);
           loadUsers();
@@ -150,8 +167,11 @@ export default function AdminUsersPage() {
   const handleDeactivate = async () => {
     if (!deletingUser) return;
 
-    const success = await deactivateUser(deletingUser.id);
-    if (success) {
+    const res = await fetch(
+      `/api/users/${encodeURIComponent(deletingUser.id)}/deactivate`,
+      { method: "PATCH" }
+    );
+    if (res.ok) {
       toast.success(COPY.pages.team.memberDeactivated(deletingUser.name));
       setDeleteDialogOpen(false);
       setDeletingUser(null);
@@ -164,8 +184,10 @@ export default function AdminUsersPage() {
   const handleDelete = async () => {
     if (!deletingUser) return;
 
-    const success = await deleteUser(deletingUser.id);
-    if (success) {
+    const res = await fetch(`/api/users/${encodeURIComponent(deletingUser.id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
       toast.success(COPY.pages.team.memberDeleted(deletingUser.name));
       setDeleteDialogOpen(false);
       setDeletingUser(null);

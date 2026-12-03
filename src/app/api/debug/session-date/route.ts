@@ -1,7 +1,16 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getApiSession, requireRole } from "@/lib/api-auth";
 import { getSessionDate } from "@/lib/db";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const session = getApiSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!requireRole(session, ["admin"])) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   // Compute session date for "now" and for a few sample timestamps so
   // the user can verify the 06:00 WIB day-reset boundary works correctly.
   const now = new Date();

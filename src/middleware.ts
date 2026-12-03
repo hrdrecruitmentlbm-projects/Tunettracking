@@ -5,24 +5,19 @@ const SESSION_COOKIE_NAME = "tutrack-session";
 
 const PUBLIC_API_ROUTES = [
   "/api/auth/login",
+  "/api/auth/logout",
   "/api/telegram/webhook",
-  "/api/telegram/setup",
   "/api/cleanup",
-  "/api/export",
-  "/api/webhooks",
-  "/api/debug",
-  "/api/heartbeat",
-  "/api/tasks",
-  "/api/attendance",
-  "/api/admin/attendance",
-  "/api/prospects",
-  "/api/tower-sites",
-  "/api/visits",
-  "/api/marketing/stats",
+  "/api/export/attendance",
+  "/api/webhooks/supabase/notifications",
+  "/api/tasks/overdue-check",
+  "/api/attendance/reminders/trigger",
 ];
 
 function isPublicRoute(pathname: string): boolean {
-  return PUBLIC_API_ROUTES.some((route) => pathname.startsWith(route));
+  return PUBLIC_API_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`)
+  );
 }
 
 export function middleware(request: NextRequest) {

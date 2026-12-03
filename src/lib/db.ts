@@ -17,7 +17,7 @@ export async function getCurrentUser(id: string): Promise<User | null> {
   if (!id) return null;
   const { data, error } = await supabase
     .from("users")
-    .select("*")
+    .select("id, name, role, phone, telegram_id, is_active, created_at")
     .eq("id", id)
     .eq("is_active", true)
     .maybeSingle();
@@ -32,11 +32,24 @@ export async function getCurrentUser(id: string): Promise<User | null> {
 export async function fetchUsers(): Promise<User[]> {
   const { data, error } = await supabase
     .from("users")
-    .select("id, name, role, phone, pin, telegram_id, is_active, created_at")
+    .select("id, name, role, phone, telegram_id, is_active, created_at")
     .order("name");
 
   if (error) {
     console.error("Error fetching users:", error);
+    return [];
+  }
+  return (data || []) as User[];
+}
+
+export async function fetchUsersWithPins(): Promise<User[]> {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, name, role, phone, pin, telegram_id, is_active, created_at")
+    .order("name");
+
+  if (error) {
+    console.error("Error fetching admin users:", error);
     return [];
   }
   return (data || []) as User[];
@@ -735,7 +748,7 @@ export async function fetchTaskHistory(taskId: string): Promise<TaskHistoryEntry
     .from("task_history")
     .select(`
       *,
-      performer:users!task_history_performed_by_fkey(id, name, pin, role, phone, telegram_id, is_active, created_at)
+      performer:users!task_history_performed_by_fkey(id, name, role, phone, telegram_id, is_active, created_at)
     `)
     .eq("task_id", taskId)
     .order("created_at", { ascending: false });

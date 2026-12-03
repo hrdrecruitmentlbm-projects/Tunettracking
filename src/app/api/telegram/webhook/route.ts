@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   sendMessage,
@@ -25,6 +26,23 @@ import { cacheTelegramChat, cacheUserChat } from "@/lib/telegram-cache";
 import { COPY } from "@/lib/copy";
 
 const PENDING_PHOTO_TTL_MS = 10 * 60 * 1000;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function verifyTelegramSecret(request: NextRequest): boolean {
+  const expected = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "";
+  if (!expected) return true;
+  const provided = request.headers.get("x-telegram-bot-api-secret-token");
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 async function storePendingPhoto(chatId: number, userId: string, fileId: string) {
   const { error } = await supabaseAdmin.from("pending_photo_uploads").upsert({
@@ -77,7 +95,7 @@ async function fetchAndUploadPhoto(
     .maybeSingle();
 
   if (!taskInfo) {
-    await sendMessage(chatId, `Tugas dengan ID "${taskId}" tidak ditemukan.`);
+    await sendMessage(chatId, `Tugas dengan ID "${escapeHtml(taskId)}" tidak ditemukan.`);
     return { success: false };
   }
 
@@ -118,6 +136,10 @@ async function fetchAndUploadPhoto(
 }
 
 export async function POST(request: NextRequest) {
+  if (!verifyTelegramSecret(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const update: TelegramUpdate = await request.json();
     console.log(`[tg] id=${update.update_id} edited=${!!update.edited_message} loc=${!!update.message?.location}`);
@@ -216,7 +238,7 @@ export async function POST(request: NextRequest) {
     }
 
     const chatId = message.chat.id;
-    const username = message.from.username;
+    const username = message.from?.username;
     const text = (message.text || "").trim();
     const location = message.location;
 
@@ -327,13 +349,13 @@ export async function POST(request: NextRequest) {
             : task.priority === "medium"
             ? "🟡"
             : "⚪";
-        taskMsg += `${emoji} <b>${task.title}</b>\n`;
-        taskMsg += `   ${COPY.telegram.tasksLocation} ${task.location_name}\n`;
+        taskMsg += `${emoji} <b>${escapeHtml(task.title)}</b>\n`;
+        taskMsg += `   ${COPY.telegram.tasksLocation} ${escapeHtml(task.location_name || "")}\n`;
         if (task.deadline) {
           taskMsg += `   ${COPY.telegram.tasksDeadline} ${new Date(task.deadline).toLocaleString()}\n`;
         }
         const statusLabel = STATUS_CONFIG[task.status as TaskStatus]?.label || task.status;
-        taskMsg += `   ${COPY.telegram.statusLabel(statusLabel)}\n\n`;
+        taskMsg += `   ${COPY.telegram.statusLabel(escapeHtml(statusLabel))}\n\n`;
       });
 
       await sendMessage(chatId, taskMsg);
@@ -422,7 +444,7 @@ export async function POST(request: NextRequest) {
           .maybeSingle();
 
         if (!task) {
-          await sendMessage(chatId, `Tugas dengan ID "${captionTaskId}" tidak ditemukan.`);
+          await sendMessage(chatId, `Tugas dengan ID "${escapeHtml(captionTaskId)}" tidak ditemukan.`);
           return NextResponse.json({ ok: true });
         }
 

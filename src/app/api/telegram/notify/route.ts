@@ -1,14 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getApiSession } from "@/lib/api-auth";
 import { sendMessage, formatTaskNotification } from "@/lib/telegram";
 import { getTelegramChatId } from "@/lib/telegram-cache";
 import { supabase } from "@/lib/supabase";
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 export async function POST(request: NextRequest) {
+  const session = getApiSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
-    const { userId, title, message, type } = body;
+    const { userId, title, message } = body;
 
-    if (!userId) {
+    if (!userId || typeof userId !== "string") {
       return NextResponse.json({ error: "userId is required" }, { status: 400 });
     }
 
@@ -41,10 +54,12 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Send notification
-    const text = title
-      ? `<b>${title}</b>\n\n${message || ""}`
-      : message || "You have a new notification";
+    // Escape user-controlled strings before sending as Telegram HTML
+    const safeTitle = typeof title === "string" ? escapeHtml(title) : "";
+    const safeMessage = typeof message === "string" ? escapeHtml(message) : "";
+    const text = safeTitle
+      ? `<b>${safeTitle}</b>\n\n${safeMessage}`
+      : safeMessage || "You have a new notification";
 
     const success = await sendMessage(chatId, text);
 

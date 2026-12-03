@@ -19,8 +19,17 @@ export async function GET(
     await params;
     const filePath = request.nextUrl.searchParams.get("path");
 
-    if (!filePath || !filePath.startsWith("attendance/")) {
+    if (
+      !filePath ||
+      !filePath.startsWith("attendance/") ||
+      filePath.includes("..")
+    ) {
       return NextResponse.json({ error: "Invalid path" }, { status: 400 });
+    }
+
+    const isOwner = filePath.startsWith(`attendance/${session.userId}/`);
+    if (!isOwner && session.role !== "admin") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const signedUrl = await getAttendanceSignedUrl(filePath);

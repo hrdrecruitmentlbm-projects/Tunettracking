@@ -2,7 +2,24 @@ import { cookies } from "next/headers";
 import crypto from "crypto";
 import type { UserRole } from "@/types";
 
-const SESSION_SECRET = process.env.SESSION_SECRET || "tutrack-dev-secret-change-in-production";
+const EPHEMERAL_SECRET_KEY = "__tutrackEphemeralSessionSecret";
+
+function getSessionSecret(): string {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured) return configured;
+
+  const globalObj = globalThis as Record<string, unknown>;
+  if (typeof globalObj[EPHEMERAL_SECRET_KEY] !== "string") {
+    globalObj[EPHEMERAL_SECRET_KEY] = crypto.randomBytes(32).toString("hex");
+    if (process.env.NODE_ENV === "production") {
+      console.warn(
+        "[auth] SESSION_SECRET belum diatur; menggunakan kunci sementara per-proses. Setel SESSION_SECRET di environment produksi."
+      );
+    }
+  }
+  return globalObj[EPHEMERAL_SECRET_KEY] as string;
+}
+
 const SESSION_COOKIE_NAME = "tutrack-session";
 const SESSION_TTL_MINUTES = 24 * 60; // 24 hours
 
@@ -15,7 +32,7 @@ export interface SessionData {
 
 function sign(payload: string): string {
   return crypto
-    .createHmac("sha256", SESSION_SECRET)
+    .createHmac("sha256", getSessionSecret())
     .update(payload)
     .digest("hex");
 }
@@ -35,14 +52,28 @@ export function verifySessionToken(token: string): SessionData | null {
   if (parts.length !== 2) return null;
 
   const [encoded, signature] = parts;
-  const expectedSignature = sign(encoded);
+  if (!encoded || !signature) return null;
 
-  if (signature !== expectedSignature) return null;
+  const expectedSignature = sign(encoded);
+  const sigBuf = Buffer.from(signature, "utf-8");
+  const expectedBuf = Buffer.from(expectedSignature, "utf-8");
+  if (
+    sigBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(sigBuf, expectedBuf)
+  ) {
+    return null;
+  }
 
   try {
     const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8")) as SessionData;
 
-    if (payload.expiresAt < Date.now()) {
+    if (
+      !payload ||
+      typeof payload.userId !== "string" ||
+      typeof payload.role !== "string" ||
+      typeof payload.expiresAt !== "number" ||
+      payload.expiresAt < Date.now()
+    ) {
       return null;
     }
 

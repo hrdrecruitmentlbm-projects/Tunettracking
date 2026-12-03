@@ -1,23 +1,38 @@
-import { NextResponse } from "next/server";
+import crypto from "crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { getApiSession, requireRole } from "@/lib/api-auth";
 import { supabase } from "@/lib/supabase";
 
 const CLEANUP_SECRET = process.env.CLEANUP_SECRET || "";
 
-export async function POST(request: Request) {
-  // Verify the secret header
-  const secretHeader = request.headers.get("x-cleanup-secret");
-  if (CLEANUP_SECRET && secretHeader !== CLEANUP_SECRET) {
-    return NextResponse.json({ error: "Invalid secret" }, { status: 401 });
+function hasValidCleanupSecret(request: NextRequest): boolean {
+  if (!CLEANUP_SECRET) return false;
+  const provided = request.headers.get("x-cleanup-secret");
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(CLEANUP_SECRET);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function isAuthorizedCleanupCaller(request: NextRequest): boolean {
+  if (hasValidCleanupSecret(request)) return true;
+  const session = getApiSession(request);
+  return requireRole(session, ["admin"]);
+}
+
+export async function POST(request: NextRequest) {
+  if (!isAuthorizedCleanupCaller(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   try {
     // 1) Cleanup old location pings, visits, read notifications, expired uploads
-    const { data, error } = await supabase.rpc("cleanup_old_location_data");
+    const { error } = await supabase.rpc("cleanup_old_location_data");
 
     if (error) {
       console.error("Cleanup error:", error);
       return NextResponse.json(
-        { error: "Cleanup failed", detail: error.message },
+        { error: "Cleanup failed" },
         { status: 500 }
       );
     }
@@ -49,14 +64,18 @@ export async function POST(request: Request) {
   }
 }
 
-export async function GET() {
-  // GET endpoint to check current storage status
+export async function GET(request: NextRequest) {
+  if (!isAuthorizedCleanupCaller(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const { data: stats, error } = await supabase.rpc("get_storage_stats");
 
     if (error) {
+      console.error("Stats fetch error:", error);
       return NextResponse.json(
-        { error: "Failed to fetch stats", detail: error.message },
+        { error: "Failed to fetch stats" },
         { status: 500 }
       );
     }

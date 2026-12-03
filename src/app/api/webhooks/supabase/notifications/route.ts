@@ -1,15 +1,28 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { sendTelegramNotification } from "@/lib/telegram-sender";
 import { sendPushToUser } from "@/lib/push-sender";
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "";
 
+function webhookSecretMatches(provided: string | null): boolean {
+  if (!WEBHOOK_SECRET || !provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(WEBHOOK_SECRET);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export async function POST(request: NextRequest) {
+  if (!WEBHOOK_SECRET) {
+    return NextResponse.json(
+      { error: "Webhook secret not configured" },
+      { status: 503 }
+    );
+  }
+
   const secretHeader = request.headers.get("x-webhook-secret");
-  if (WEBHOOK_SECRET) {
-    if (secretHeader !== WEBHOOK_SECRET) {
-      return NextResponse.json({ error: "Invalid secret" }, { status: 401 });
-    }
+  if (!webhookSecretMatches(secretHeader)) {
+    return NextResponse.json({ error: "Invalid secret" }, { status: 401 });
   }
 
   const body = await request.json().catch(() => null);
@@ -55,7 +68,7 @@ export async function POST(request: NextRequest) {
       result.detail
     );
     return NextResponse.json(
-      { error: result.error, detail: result.detail },
+      { error: "Notification dispatch failed" },
       { status: 500 }
     );
   }

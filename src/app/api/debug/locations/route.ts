@@ -1,7 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getApiSession, requireRole } from "@/lib/api-auth";
 import { supabase } from "@/lib/supabase";
 
 export async function GET(request: NextRequest) {
+  const session = getApiSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!requireRole(session, ["admin"])) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const date = searchParams.get("date");
 

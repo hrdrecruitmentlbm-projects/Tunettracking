@@ -143,10 +143,16 @@ export async function sendMessage(chatId: number | string, text: string): Promis
 export async function setWebhook(url: string): Promise<boolean> {
   try {
     const token = getBotToken();
+    const secretToken = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+    const payload: Record<string, string> = { url };
+    if (secretToken) {
+      payload.secret_token = secretToken;
+    }
+
     const res = await fetch(`${TELEGRAM_API}${token}/setWebhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     console.log("Telegram setWebhook response:", data);
