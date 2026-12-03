@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { upsertLocation } from "@/lib/db";
+import { isNativeApp } from "@/lib/native";
 import { User } from "@/types";
 
 const DEFAULT_INTERVAL_MINUTES = 2;
@@ -24,7 +25,8 @@ interface FieldLocationTrackerProps {
  * Never displays persistent reminder banners across pages.
  */
 export function FieldLocationTracker({ user }: FieldLocationTrackerProps) {
-  const isFieldRole = user.role === "foc" || user.role === "marketing";
+  // Di app Android, pelacakan GPS dilakukan oleh NativeBridge.
+  const isFieldRole = (user.role === "foc" || user.role === "marketing") && !isNativeApp();
   const [intervalMinutes, setIntervalMinutes] = useState<number>(() => {
     if (typeof window === "undefined") return DEFAULT_INTERVAL_MINUTES;
     return clampMinutes(

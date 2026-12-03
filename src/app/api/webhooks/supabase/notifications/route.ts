@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendTelegramNotification } from "@/lib/telegram-sender";
+import { sendPushToUser } from "@/lib/push-sender";
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "";
 
@@ -19,6 +20,29 @@ export async function POST(request: NextRequest) {
 
   if (eventType !== "INSERT" || !notificationId) {
     return NextResponse.json({ ok: true, skipped: "non-insert or no id" });
+  }
+
+  try {
+    if (record?.user_id && record?.title) {
+      const pushResult = await sendPushToUser(
+        String(record.user_id),
+        String(record.title),
+        String(record.message ?? ""),
+        {
+          notificationId: String(notificationId),
+          type: String(record.type ?? ""),
+        }
+      );
+      if (!pushResult.ok) {
+        console.error(
+          "[supabase-webhook] push dispatch failed for",
+          notificationId,
+          pushResult.error
+        );
+      }
+    }
+  } catch (pushError) {
+    console.error("[supabase-webhook] unexpected push error:", pushError);
   }
 
   const result = await sendTelegramNotification(notificationId);

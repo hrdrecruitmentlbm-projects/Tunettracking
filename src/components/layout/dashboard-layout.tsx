@@ -9,6 +9,7 @@ import { SessionWarningDialog } from "./session-warning-dialog";
 import { CommandPalette } from "./command-palette";
 import { AttendanceAlarmMonitor } from "@/components/attendance/attendance-alarm-monitor";
 import { FieldLocationTracker } from "@/components/map/field-location-tracker";
+import { NativeBridge } from "@/components/native/native-bridge";
 import { OverdueDeadlineMonitor } from "@/components/tasks/overdue-deadline-monitor";
 import { User } from "@/types";
 import { Loader2 } from "lucide-react";
@@ -112,6 +113,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       >
         <div aria-live="polite" aria-atomic="true" className="sr-only" id="tutrack-live-region" />
         <FieldLocationTracker user={user} />
+        <NativeBridge user={user} />
         {children}
         <VersionChecker />
         <AttendanceAlarmMonitor />
