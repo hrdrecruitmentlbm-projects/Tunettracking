@@ -1,0 +1,21 @@
+{
+	"appId": "id.tunet.tutrack",
+	"appName": "TuTrack",
+	"webDir": "www",
+	"server": {
+		"url": "https://GANTI-DENGAN-URL-TUTRACK.vercel.app",
+		"cleartext": false
+	},
+	"android": {
+		"allowMixedContent": false
+	},
+	"plugins": {
+		"PushNotifications": {
+			"presentationOptions": [
+				"badge",
+				"sound",
+				"alert"
+			]
+		}
+	}
+}
