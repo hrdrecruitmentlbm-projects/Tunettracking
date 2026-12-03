@@ -186,13 +186,6 @@ export function FieldLocationTracker({ user }: FieldLocationTrackerProps) {
     async function init() {
       if (!("geolocation" in navigator)) return;
 
-      const isPaused =
-        sessionStorage.getItem("tutrack-location-paused") === "true";
-      if (isPaused) {
-        stopTrackingLoop();
-        return;
-      }
-
       let permState: PermissionState | null = null;
       if ("permissions" in navigator && navigator.permissions?.query) {
         try {

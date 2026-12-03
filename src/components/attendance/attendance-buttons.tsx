@@ -6,6 +6,11 @@ import { cn } from "@/lib/utils";
 import { formatTimeWIB } from "@/lib/time";
 import { upsertLocation } from "@/lib/db";
 import { COPY } from "@/lib/copy";
+import {
+  AttendancePermissionState,
+  checkAttendancePermissions,
+} from "@/lib/attendance-permissions";
+import { PermissionGateDialog } from "./permission-gate-dialog";
 import { ArrowRightToLine, ArrowLeftFromLine, Check, MapPin, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -23,6 +28,10 @@ interface ButtonState {
 
 export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: AttendanceButtonsProps) {
   const [submitting, setSubmitting] = useState<AttendanceType | null>(null);
+  const [checkingPerms, setCheckingPerms] = useState(false);
+  const [permGateOpen, setPermGateOpen] = useState(false);
+  const [permState, setPermState] = useState<AttendancePermissionState | null>(null);
+  const [pendingAction, setPendingAction] = useState<AttendanceType | null>(null);
 
   const berangkat = today.find((t) => t.type === "berangkat") ?? null;
   const pulang = today.find((t) => t.type === "pulang") ?? null;
@@ -32,12 +41,7 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
     { type: "pulang", recorded: pulang, disabled: !!pulang },
   ];
 
-  const handlePulang = async () => {
-    if (!berangkat) {
-      toast.error("Absen berangkat dulu sebelum absen pulang");
-      return;
-    }
-
+  const executePulang = async () => {
     setSubmitting("pulang");
 
     let lat: number | null = null;
@@ -47,6 +51,7 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
             timeout: 8000,
             maximumAge: 60_000,
           });
@@ -54,7 +59,7 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
       } catch {
-        // Permission denied or unavailable — record without location
+        // Signal unavailable even though permission is granted
       }
     }
 
@@ -103,23 +108,71 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
     }
   };
 
-  const handleBerangkatClick = () => {
-    if (onBerangkatClick) {
-      onBerangkatClick();
+  const ensurePermissionsThenRun = async (action: AttendanceType) => {
+    if (action === "pulang" && !berangkat) {
+      toast.error("Absen berangkat dulu sebelum absen pulang");
+      return;
+    }
+
+    setCheckingPerms(true);
+    try {
+      const current = await checkAttendancePermissions();
+      if (current.allGranted) {
+        if (action === "berangkat") {
+          onBerangkatClick?.();
+        } else {
+          void executePulang();
+        }
+      } else {
+        setPermState(current);
+        setPendingAction(action);
+        setPermGateOpen(true);
+      }
+    } finally {
+      setCheckingPerms(false);
     }
   };
 
+  const handlePermGranted = () => {
+    const action = pendingAction;
+    setPermGateOpen(false);
+    setPendingAction(null);
+    if (action === "berangkat") {
+      onBerangkatClick?.();
+    } else if (action === "pulang") {
+      void executePulang();
+    }
+  };
+
+  const handlePermDeny = () => {
+    setPermGateOpen(false);
+    setPendingAction(null);
+    toast.error(
+      "Absen belum bisa dilakukan sebelum izin Notifikasi dan GPS diizinkan."
+    );
+  };
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      {states.map((s) => (
-        <ButtonCard
-          key={s.type}
-          state={s}
-          loading={submitting === s.type}
-          onClick={s.type === "berangkat" ? handleBerangkatClick : handlePulang}
-        />
-      ))}
-    </div>
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {states.map((s) => (
+          <ButtonCard
+            key={s.type}
+            state={s}
+            loading={submitting === s.type || (checkingPerms && !s.disabled)}
+            onClick={() => void ensurePermissionsThenRun(s.type)}
+          />
+        ))}
+      </div>
+
+      <PermissionGateDialog
+        open={permGateOpen}
+        state={permState}
+        onStateChange={setPermState}
+        onGranted={handlePermGranted}
+        onDeny={handlePermDeny}
+      />
+    </>
   );
 }
 

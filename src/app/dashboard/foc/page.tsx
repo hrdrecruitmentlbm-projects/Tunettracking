@@ -1,12 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
+import { useState, useEffect, useMemo, Suspense } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { DashboardLayout } from "@/components/layout/dashboard-layout";
-import { SignalTower } from "@/components/icons/brand-icons";
 import { TaskCard } from "@/components/tasks/task-card";
 import { TaskDetail } from "@/components/tasks/task-detail";
-import { fetchTasks, upsertLocation, updateTaskStatus } from "@/lib/db";
+import { fetchTasks, updateTaskStatus } from "@/lib/db";
 import { PRIORITY_CONFIG, STATUS_CONFIG, Task, TaskStatus, User } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -23,10 +22,8 @@ import {
 import {
   MapPin,
   CheckCircle,
-  RefreshCw,
   Navigation,
   Send,
-  Timer,
   ArrowUpRight,
   ChevronDown,
 } from "lucide-react";
@@ -38,7 +35,6 @@ import { useTelegramDispatch } from "@/hooks/use-telegram-dispatch";
 import { useIncrementalTasks } from "@/hooks/use-incremental-tasks";
 import { useHeartbeat } from "@/hooks/use-heartbeat";
 
-const LOCATION_INTERVAL = 2 * 60 * 1000;
 const TELEGRAM_BOT_USERNAME = "TuTrackTrackingBot";
 const NEXT_STATUS: Record<TaskStatus, TaskStatus | null> = {
   assigned: "in_progress",
@@ -58,14 +54,6 @@ const FOC_TASK_ORDER: Record<TaskStatus, number> = {
   review: 2,
   done: 3,
 };
-
-function formatCountdown(ms: number): string {
-  if (ms <= 0) return "0:00";
-  const totalSec = Math.floor(ms / 1000);
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
 
 function compareFieldTasks(a: Task, b: Task): number {
   const statusDelta = FOC_TASK_ORDER[a.status] - FOC_TASK_ORDER[b.status];
@@ -108,27 +96,10 @@ function FOCDashboard() {
   const pathname = usePathname();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
-  const [locationEnabled, setLocationEnabled] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return localStorage.getItem("tutrack-location-enabled") === "true";
-  });
-  const [currentLocation, setCurrentLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [updatingLocation, setUpdatingLocation] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [evidencePromptTask, setEvidencePromptTask] = useState<Task | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [intervalMs, setIntervalMs] = useState<number>(() => {
-    if (typeof window === "undefined") return LOCATION_INTERVAL;
-    const cached = Number(
-      localStorage.getItem("tutrack-location-interval-minutes")
-    );
-    return Number.isInteger(cached) && cached >= 1 && cached <= 60
-      ? cached * 60 * 1000
-      : LOCATION_INTERVAL;
-  });
-  const [countdownMs, setCountdownMs] = useState(intervalMs);
 
   useTelegramDispatch(currentUser?.id);
 
@@ -174,123 +145,8 @@ function FOCDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks, searchParams]);
 
-  useEffect(() => {
-    const onLocationUpdated = (event: Event) => {
-      const custom = event as CustomEvent<{
-        lat?: number;
-        lng?: number;
-        updatedAt?: string;
-        enabled?: boolean;
-      }>;
-      const detail = custom.detail;
-      if (!detail) return;
-      if (typeof detail.enabled === "boolean") {
-        setLocationEnabled(detail.enabled);
-        if (!detail.enabled) {
-          setCurrentLocation(null);
-          setLastUpdated(null);
-        }
-      }
-      if (typeof detail.lat === "number" && typeof detail.lng === "number") {
-        setCurrentLocation({ lat: detail.lat, lng: detail.lng });
-      }
-      if (detail.updatedAt) {
-        setLastUpdated(new Date(detail.updatedAt));
-      }
-    };
-
-    const onSettingsUpdated = (event: Event) => {
-      const custom = event as CustomEvent<{ interval_minutes?: number }>;
-      const mins = custom.detail?.interval_minutes;
-      if (typeof mins === "number" && mins >= 1 && mins <= 60) {
-        setIntervalMs(mins * 60 * 1000);
-      }
-    };
-
-    fetch("/api/location/settings", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: { settings?: { interval_minutes?: number } } | null) => {
-        const mins = json?.settings?.interval_minutes;
-        if (typeof mins === "number" && mins >= 1 && mins <= 60) {
-          setIntervalMs(mins * 60 * 1000);
-        }
-      })
-      .catch(() => {
-        // keep cached or default
-      });
-
-    window.addEventListener("tutrack-location-updated", onLocationUpdated);
-    window.addEventListener(
-      "tutrack-location-settings-updated",
-      onSettingsUpdated
-    );
-    return () => {
-      window.removeEventListener("tutrack-location-updated", onLocationUpdated);
-      window.removeEventListener(
-        "tutrack-location-settings-updated",
-        onSettingsUpdated
-      );
-    };
-  }, []);
-
   const userId = currentUser?.id;
   const telegramUsername = currentUser?.telegram_id;
-
-  const sendLocationToServer = useCallback(async (): Promise<boolean> => {
-    if (!userId) return false;
-
-    return new Promise<boolean>((resolve) => {
-      if (!("geolocation" in navigator)) {
-        toast.error(COPY.toasts.geolocationUnsupported);
-        resolve(false);
-        return;
-      }
-
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const loc = {
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-          };
-          const now = new Date();
-          setCurrentLocation(loc);
-          setLastUpdated(now);
-
-          await upsertLocation(userId, loc.lat, loc.lng, position.coords.accuracy);
-          localStorage.setItem("tutrack-location-enabled", "true");
-          localStorage.setItem("tutrack-gps-prompt-seen", "true");
-          sessionStorage.removeItem("tutrack-location-paused");
-          resolve(true);
-        },
-        (error) => {
-          console.error("GPS error:", error);
-          resolve(error.code === GeolocationPositionError.TIMEOUT);
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    });
-  }, [userId]);
-
-  // Countdown timer for next auto-update
-  useEffect(() => {
-    if (!locationEnabled) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setCountdownMs(intervalMs);
-      return;
-    }
-    const tick = () => {
-      if (!lastUpdated) {
-        setCountdownMs(intervalMs);
-        return;
-      }
-      const elapsed = Date.now() - lastUpdated.getTime();
-      const remaining = Math.max(0, intervalMs - elapsed);
-      setCountdownMs(remaining);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [locationEnabled, lastUpdated, intervalMs]);
 
   const myTasks = useMemo(
     () => tasks.filter((task) => task.assigned_to === userId),
@@ -364,50 +220,6 @@ function FOCDashboard() {
     handleStatusChange(task.id, nextStatus);
   };
 
-  const handleManualUpdate = async () => {
-    setUpdatingLocation(true);
-    const ok = await sendLocationToServer();
-    if (ok) {
-      toast.success(COPY.toasts.locationUpdated);
-    } else {
-      toast.error(COPY.toasts.geolocationDenied);
-    }
-    setUpdatingLocation(false);
-  };
-
-  const toggleLocation = async () => {
-    if (locationEnabled) {
-      setLocationEnabled(false);
-      localStorage.setItem("tutrack-location-enabled", "false");
-      sessionStorage.setItem("tutrack-location-paused", "true");
-      setCurrentLocation(null);
-      setLastUpdated(null);
-      window.dispatchEvent(
-        new CustomEvent("tutrack-location-control", { detail: { action: "stop" } })
-      );
-      toast.info(COPY.toasts.locationSharingDisabled);
-    } else {
-      if (!("geolocation" in navigator)) {
-        toast.error(COPY.toasts.geolocationUnsupported);
-        return;
-      }
-
-      toast.info(COPY.toasts.gettingLocation);
-      const ok = await sendLocationToServer();
-      if (!ok) {
-        toast.error(COPY.toasts.geolocationDenied);
-        return;
-      }
-      setLocationEnabled(true);
-      localStorage.setItem("tutrack-location-enabled", "true");
-      sessionStorage.removeItem("tutrack-location-paused");
-      window.dispatchEvent(
-        new CustomEvent("tutrack-location-control", { detail: { action: "start" } })
-      );
-      toast.success(COPY.toasts.locationSharingEnabled);
-    }
-  };
-
   if (loading) {
     return (
       <DashboardLayout>
@@ -433,104 +245,6 @@ function FOCDashboard() {
             {COPY.pages.foc.pending(pendingTasks.length)}
           </Badge>
         </div>
-
-        <section
-          aria-labelledby="location-sharing-title"
-          className="sticky top-0 z-20 border-b border-tunet-border bg-tunet-bg/95 px-4 py-3 backdrop-blur-md md:px-6"
-        >
-          <div className="mx-auto max-w-3xl">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <div
-                  className={`flex size-11 shrink-0 items-center justify-center rounded-xl ${
-                    locationEnabled
-                      ? "bg-tunet-green/15 text-tunet-green"
-                      : "bg-tunet-surface text-tunet-text-muted"
-                  }`}
-                >
-                  <SignalTower
-                    aria-hidden="true"
-                    className={`size-5 ${
-                      locationEnabled
-                        ? "motion-safe:animate-pulse motion-reduce:animate-none"
-                        : ""
-                    }`}
-                  />
-                </div>
-                <div className="min-w-0">
-                  <h2 id="location-sharing-title" className="text-sm font-semibold text-tunet-text">
-                    Pelacakan lokasi
-                  </h2>
-                  <p className="truncate text-sm text-tunet-text-muted" role="status">
-                    {locationEnabled
-                      ? lastUpdated
-                        ? `Aktif, diperbarui ${lastUpdated.toLocaleTimeString("id-ID", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}`
-                        : "Aktif, mengambil posisi terbaru"
-                      : "Tidak aktif"}
-                  </p>
-                </div>
-              </div>
-
-              <Button
-                onClick={toggleLocation}
-                aria-pressed={locationEnabled}
-                variant={locationEnabled ? "outline" : "default"}
-                className={
-                  locationEnabled
-                    ? "min-h-11 min-w-24 border-tunet-green/60 text-tunet-green hover:bg-tunet-green/10"
-                    : "min-h-11 min-w-24 bg-emerald-700 text-white hover:bg-emerald-800"
-                }
-              >
-                {locationEnabled ? "Matikan" : "Aktifkan"}
-              </Button>
-            </div>
-
-            {locationEnabled && (
-              <div className="mt-3 grid gap-2 border-t border-tunet-border pt-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-                <div className="grid min-w-0 grid-cols-2 gap-2 text-sm text-tunet-text-muted">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <MapPin aria-hidden="true" className="size-4 shrink-0" />
-                    <span className="truncate font-mono text-xs">
-                      {currentLocation
-                        ? `${currentLocation.lat.toFixed(5)}, ${currentLocation.lng.toFixed(5)}`
-                        : "Mengambil lokasi"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-end gap-2">
-                    <Timer aria-hidden="true" className="size-4 shrink-0" />
-                    <span className="font-mono text-xs">
-                      Berikutnya {formatCountdown(countdownMs)}
-                    </span>
-                  </div>
-                </div>
-                <Button
-                  onClick={handleManualUpdate}
-                  disabled={updatingLocation}
-                  variant="outline"
-                  className="min-h-11 w-full border-tunet-border text-tunet-text hover:bg-tunet-surface-hover sm:w-auto"
-                >
-                  {updatingLocation ? (
-                    <>
-                      <RefreshCw
-                        aria-hidden="true"
-                        className="mr-2 size-4 motion-safe:animate-spin motion-reduce:animate-none"
-                      />
-                      Memperbarui
-                    </>
-                  ) : (
-                    <>
-                      <Navigation aria-hidden="true" className="mr-2 size-4" />
-                      Perbarui sekarang
-                    </>
-                  )}
-                </Button>
-              </div>
-            )}
-          </div>
-        </section>
 
         <div className="mx-auto max-w-3xl space-y-8 p-4 md:p-6">
           {activeTask && (
@@ -886,17 +600,6 @@ function FOCDashboardSkeleton() {
           <Skeleton className="h-4 w-40 motion-reduce:animate-none" />
         </div>
         <Skeleton className="h-5 w-16 rounded-full motion-reduce:animate-none" />
-      </div>
-
-      <div className="border-b border-tunet-border px-4 py-3 md:px-6">
-        <div className="mx-auto flex max-w-3xl items-center gap-3">
-          <Skeleton className="size-11 rounded-xl motion-reduce:animate-none" />
-          <div className="flex-1 space-y-2">
-            <Skeleton className="h-4 w-32 motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-48 motion-reduce:animate-none" />
-          </div>
-          <Skeleton className="h-11 w-24 rounded-lg motion-reduce:animate-none" />
-        </div>
       </div>
 
       <div className="mx-auto max-w-3xl space-y-5 p-4 md:p-6">

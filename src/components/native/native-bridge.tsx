@@ -342,16 +342,7 @@ export function NativeBridge({ user }: NativeBridgeProps) {
     };
 
     window.addEventListener("tutrack-location-control", onControl);
-
-    let isPaused = false;
-    try {
-      isPaused = sessionStorage.getItem("tutrack-location-paused") === "true";
-    } catch {
-      // ignore
-    }
-    if (!isPaused) {
-      void start();
-    }
+    void start();
 
     return () => {
       disposed = true;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -11,102 +11,169 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
-import { X, Plus, ListTodo, Loader2, Trash2 } from "lucide-react";
+import { X, Plus, ListTodo, Loader2, Trash2, RefreshCw } from "lucide-react";
 import { COPY } from "@/lib/copy";
+import { reverseGeocode } from "@/lib/geocode";
 import { PhotoPickerButton } from "./photo-picker-button";
+import {
+  captureVideoWithWatermark,
+  processFileWithWatermark,
+} from "./attendance-watermark";
 import { toast } from "sonner";
 
-// Compression runs BEFORE any size check, so big camera photos are never rejected up front.
-const MAX_ORIGINAL_BYTES = 40 * 1024 * 1024; // sanity cap only
-const SAFE_FALLBACK_BYTES = 3.5 * 1024 * 1024; // stays under Vercel's 4.5MB body limit
+const MAX_ORIGINAL_BYTES = 40 * 1024 * 1024;
+const SAFE_FALLBACK_BYTES = 3.5 * 1024 * 1024;
 const FALLBACK_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+export interface AttendanceCoords {
+  lat: number;
+  lng: number;
+}
 
 interface TodoFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (todos: string[], photo: File | null) => void;
+  onSubmit: (
+    todos: string[],
+    photo: File | null,
+    coords?: AttendanceCoords | null
+  ) => void;
 }
 
-/**
- * Downscale a photo using createImageBitmap (hardware-accelerated decode
- * at target size). Unlike new Image() + createObjectURL which decodes
- * the FULL 50MP image into ~200MB of RAM before drawing to canvas,
- * createImageBitmap with resizeWidth decodes directly at target size.
- * This prevents OOM crashes on Samsung S-series and other high-res phones.
- */
-async function downscaleImage(
-  file: File,
-  maxDim = 1024
-): Promise<{ preview: string; file: File }> {
-  // Only resizeWidth: the browser keeps the aspect ratio. (Setting both
-  // width and height squashed every photo into a 1024x1024 square.)
-  const bitmap = await createImageBitmap(file, {
-    resizeWidth: maxDim,
-    resizeQuality: "medium",
-    imageOrientation: "from-image",
+function getFreshGpsCoords(timeoutMs = 7000): Promise<AttendanceCoords | null> {
+  if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+    );
   });
-
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close(); // Release decoded bitmap from memory immediately
-
-  const preview = canvas.toDataURL("image/jpeg", 0.7);
-
-  const blob = await new Promise<Blob>((resolve) =>
-    canvas.toBlob((b) => resolve(b!), "image/jpeg", 0.8)
-  );
-  const downscaledFile = new File([blob], `absen-${Date.now()}.jpg`, {
-    type: "image/jpeg",
-    lastModified: Date.now(),
-  });
-
-  return { preview, file: downscaledFile };
 }
 
-export function TodoFormDialog({ open, onOpenChange, onSubmit }: TodoFormDialogProps) {
+export function TodoFormDialog({
+  open,
+  onOpenChange,
+  onSubmit,
+}: TodoFormDialogProps) {
   const [items, setItems] = useState<string[]>([""]);
   const [submitting, setSubmitting] = useState(false);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
-
-  const handlePhotoSelect = useCallback(async (file: File) => {
-    // Some Android pickers report an empty type, so only reject files that
-    // are clearly not images.
-    if (file.type && !file.type.startsWith("image/")) {
-      toast.error("File harus berupa foto");
-      return;
-    }
-
-    if (file.size > MAX_ORIGINAL_BYTES) {
-      toast.error("Foto terlalu besar. Ambil ulang dengan resolusi kamera lebih kecil.");
-      return;
-    }
-
-    setProcessing(true);
+  const [coords, setCoords] = useState<AttendanceCoords | null>(null);
+  const [address, setAddress] = useState<string | null>(null);
+  const [userName] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
     try {
-      // Compress first; the result is ~100-300KB regardless of camera size.
-      const { preview, file: downscaled } = await downscaleImage(file);
-      setPhoto(downscaled);
-      setPhotoPreview(preview);
-    } catch {
-      // Browser could not decode/compress (e.g. HEIC on Chrome Android).
-      // Only fall back to the original if it is a small, server-safe format.
-      if (FALLBACK_TYPES.includes(file.type) && file.size <= SAFE_FALLBACK_BYTES) {
-        setPhoto(file);
-        setPhotoPreview(URL.createObjectURL(file));
-      } else {
-        toast.error(
-          "Foto tidak bisa diproses di browser ini. Coba ambil foto langsung dengan kamera atau pilih foto JPEG."
-        );
+      const raw = localStorage.getItem("tutrack-user");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { name?: string };
+        return parsed.name ?? null;
       }
-    } finally {
-      setProcessing(false);
+    } catch {
+      // ignore
     }
-  }, []);
+    return null;
+  });
+  const coordsPromiseRef = useRef<Promise<AttendanceCoords | null> | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    let cancelled = false;
+    const p = getFreshGpsCoords(7000).then(async (resolved) => {
+      if (cancelled || !resolved) return resolved;
+      setCoords(resolved);
+      const addr = await reverseGeocode(resolved.lat, resolved.lng);
+      if (!cancelled && addr) {
+        setAddress(addr);
+      }
+      return resolved;
+    });
+    coordsPromiseRef.current = p;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const handleCapture = useCallback(
+    async (source: HTMLVideoElement | File, mirrored = false) => {
+      if (source instanceof File) {
+        if (source.type && !source.type.startsWith("image/")) {
+          toast.error("File harus berupa foto");
+          return;
+        }
+        if (source.size > MAX_ORIGINAL_BYTES) {
+          toast.error(
+            "Foto terlalu besar. Ambil ulang dengan resolusi kamera lebih kecil."
+          );
+          return;
+        }
+      }
+
+      setProcessing(true);
+      try {
+        let resolvedCoords = coords;
+        if (!resolvedCoords && coordsPromiseRef.current) {
+          resolvedCoords = await Promise.race([
+            coordsPromiseRef.current,
+            new Promise<null>((r) => setTimeout(() => r(null), 2500)),
+          ]);
+        }
+        if (!resolvedCoords) {
+          resolvedCoords = await getFreshGpsCoords(3500);
+          if (resolvedCoords) setCoords(resolvedCoords);
+        }
+
+        let resolvedAddress = address;
+        if (resolvedCoords && !resolvedAddress) {
+          resolvedAddress = await Promise.race([
+            reverseGeocode(resolvedCoords.lat, resolvedCoords.lng),
+            new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+          ]);
+          if (resolvedAddress) setAddress(resolvedAddress);
+        }
+
+        const wmOptions = {
+          lat: resolvedCoords?.lat ?? null,
+          lng: resolvedCoords?.lng ?? null,
+          address: resolvedAddress,
+          userName,
+          mirrored,
+        };
+
+        const { preview, file: watermarked } =
+          source instanceof File
+            ? await processFileWithWatermark(source, wmOptions)
+            : await captureVideoWithWatermark(source, wmOptions);
+
+        setPhoto(watermarked);
+        setPhotoPreview(preview);
+      } catch {
+        if (
+          source instanceof File &&
+          FALLBACK_TYPES.includes(source.type) &&
+          source.size <= SAFE_FALLBACK_BYTES
+        ) {
+          setPhoto(source);
+          setPhotoPreview(URL.createObjectURL(source));
+        } else {
+          toast.error("Gagal mengambil atau memproses foto selfie. Coba lagi.");
+        }
+      } finally {
+        setProcessing(false);
+      }
+    },
+    [coords, address, userName]
+  );
 
   const removePhoto = useCallback(() => {
     setPhoto(null);
@@ -130,7 +197,7 @@ export function TodoFormDialog({ open, onOpenChange, onSubmit }: TodoFormDialogP
     if (!photo) return;
     setSubmitting(true);
     try {
-      onSubmit(validItems, photo);
+      onSubmit(validItems, photo, coords);
       setItems([""]);
       removePhoto();
       onOpenChange(false);
@@ -138,6 +205,12 @@ export function TodoFormDialog({ open, onOpenChange, onSubmit }: TodoFormDialogP
       setSubmitting(false);
     }
   };
+
+  const locationLabel = coords
+    ? address
+      ? `${address} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`
+      : `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`
+    : "Mengambil posisi GPS...";
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -154,7 +227,7 @@ export function TodoFormDialog({ open, onOpenChange, onSubmit }: TodoFormDialogP
 
         {/* Scrollable content area */}
         <div className="flex-1 overflow-y-auto min-h-0 px-4 pt-2">
-          {/* Photo Section */}
+          {/* Selfie Photo Section */}
           <div>
             <div className="flex items-center gap-2 mb-3">
               <span className="text-sm font-medium text-tunet-text">
@@ -164,36 +237,51 @@ export function TodoFormDialog({ open, onOpenChange, onSubmit }: TodoFormDialogP
             </div>
 
             {photoPreview ? (
-              /* Photo preview */
-              <div className="relative">
-                <img
-                  src={photoPreview}
-                  alt={COPY.attendance.photoPreview}
-                  className="w-full h-48 object-cover rounded-lg border border-tunet-border"
-                />
-                <button
-                  type="button"
-                  onClick={removePhoto}
-                  className="absolute top-2 right-2 p-1.5 rounded-full bg-tunet-bg/80 text-tunet-text-muted hover:text-red-400 transition-colors"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-                <div className="mt-2">
-                  <PhotoPickerButton onFile={handlePhotoSelect} disabled={processing} />
+              <div className="space-y-2">
+                <div className="relative overflow-hidden rounded-lg border border-tunet-border bg-black">
+                  <img
+                    src={photoPreview}
+                    alt={COPY.attendance.photoPreview}
+                    className="w-full max-h-80 object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={removePhoto}
+                    aria-label="Hapus dan foto ulang"
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-tunet-bg/85 text-tunet-text-muted hover:text-red-400 transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={removePhoto}
+                  disabled={processing}
+                  className="w-full border-tunet-border text-tunet-text hover:bg-tunet-surface-hover"
+                >
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  Foto Ulang Selfie
+                </Button>
               </div>
-            ) : /* Empty state + picker */
-            processing ? (
-              <div className="w-full h-32 flex flex-col items-center justify-center gap-2 border border-tunet-border rounded-lg bg-tunet-surface">
+            ) : processing ? (
+              <div className="w-full h-44 flex flex-col items-center justify-center gap-2 border border-tunet-border rounded-lg bg-tunet-surface">
                 <Loader2 className="h-6 w-6 animate-spin text-tunet-green" />
-                <span className="text-sm text-tunet-text-muted">{COPY.attendance.photoUploading}</span>
+                <span className="text-sm text-tunet-text-muted">
+                  Memproses foto &amp; watermark GPS Map...
+                </span>
               </div>
             ) : (
-              <PhotoPickerButton onFile={handlePhotoSelect} />
+              <PhotoPickerButton
+                autoStart={open}
+                locationLabel={locationLabel}
+                onCapture={handleCapture}
+                disabled={processing}
+              />
             )}
 
             <p className="mt-2 text-[11px] text-tunet-text-muted">
-              {COPY.attendance.photoRequired}
+              Hanya kamera selfie langsung yang aktif (galeri dinonaktifkan) dengan watermark GPS Map otomatis.
             </p>
           </div>
 
