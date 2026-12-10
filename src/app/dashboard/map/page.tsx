@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
+  ArrowDown,
   ArrowLeft,
   Calendar,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   LocateFixed,
   MapPin,
   Minimize2,
+  Navigation,
   PanelRightClose,
   PanelRightOpen,
   Radio,
@@ -30,10 +32,12 @@ import {
   fetchTasks,
   fetchUsers,
   fetchVisits,
+  getFocColor,
   getSessionDate,
   LocationPing,
   LocationVisit,
 } from "@/lib/db";
+import { buildUserRouteSummary, RouteFlowStep } from "@/lib/route-stops";
 import { supabase } from "@/lib/supabase";
 import { User, Location, Task, UserRole } from "@/types";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -92,6 +96,7 @@ export default function MapPage() {
   const [rosterCollapsed, setRosterCollapsed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [focusPoint, setFocusPoint] = useState<{
     lat: number;
     lng: number;
@@ -108,6 +113,7 @@ export default function MapPage() {
 
   useEffect(() => {
     const stored = localStorage.getItem("tutrack-user");
+    let nextRoles: VisibleRole[] = ["foc"];
     if (stored) {
       try {
         const user: User = JSON.parse(stored);
@@ -115,13 +121,23 @@ export default function MapPage() {
         setDashboardPath(DASHBOARD_ROUTES[user.role] || DASHBOARD_ROUTES.noc);
         setCurrentUserId(user.id);
         if (user.role === "admin") {
-          setShowRoles(["foc", "noc", "marketing"]);
+          nextRoles = ["foc", "noc", "marketing"];
+          setShowRoles(nextRoles);
         } else if (user.role === "marketing") {
-          setShowRoles(["foc", "marketing"]);
+          nextRoles = ["foc", "marketing"];
+          setShowRoles(nextRoles);
         }
       } catch {
         // Invalid cached session is handled by the destination dashboard.
       }
+    }
+
+    const paramUser = new URLSearchParams(window.location.search).get("user");
+    if (paramUser) {
+      setFocusUserId(paramUser);
+      setUiMinimized(false);
+      setRosterCollapsed(false);
+      setFitRouteSignal((prev) => prev + 1);
     }
   }, []);
 
@@ -254,6 +270,15 @@ export default function MapPage() {
     setFocusUserId(userId);
     setFocusPoint(null);
     setMobilePanelOpen(false);
+    setFitRouteSignal((prev) => prev + 1);
+  };
+
+  const handleSelectUserFromMap = (userId: string) => {
+    setFocusUserId(userId);
+    setFocusPoint(null);
+    setUiMinimized(false);
+    setRosterCollapsed(false);
+    setFitRouteSignal((prev) => prev + 1);
   };
 
   const handleClearFocus = () => {
@@ -263,6 +288,12 @@ export default function MapPage() {
 
   const handleFocusPoint = (lat: number, lng: number) => {
     setFocusPoint({ lat, lng, zoom: 17, key: Date.now() });
+    setMobilePanelOpen(false);
+  };
+
+  const handleFitUserRoute = () => {
+    setFocusPoint(null);
+    setFitRouteSignal((prev) => prev + 1);
     setMobilePanelOpen(false);
   };
 
@@ -320,6 +351,8 @@ export default function MapPage() {
             : "bottom-20 right-3 md:bottom-4 md:right-[380px]"
         }
         hideOverlayControls={uiMinimized}
+        onSelectUser={handleSelectUserFromMap}
+        fitRouteSignal={fitRouteSignal}
       />
 
       {!uiMinimized && (
@@ -472,8 +505,14 @@ export default function MapPage() {
             <LegendDot className="bg-status-progress" label={COPY.pages.map.legendIdle} />
             <LegendDot className="bg-status-overdue" label={COPY.pages.map.legendOverdue} />
             <span className="flex items-center gap-1.5">
-              <span className="h-0.5 w-4 bg-map-panel-text-muted" />
-              {COPY.pages.map.legendRoute}
+              <span className="h-0.5 w-4 bg-tunet-signal" />
+              Alur Rute (→)
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-tunet-signal text-[9px] font-bold text-tunet-bg">
+                1
+              </span>
+              Pin (≥15 mnt)
             </span>
           </div>
 
@@ -506,6 +545,7 @@ export default function MapPage() {
                 routeLoading={routeLoading}
                 onFocus={handleUserFocus}
                 onFocusPoint={handleFocusPoint}
+                onFitUserRoute={handleFitUserRoute}
                 onClearFocus={handleClearFocus}
                 onCollapseDesktop={() => setRosterCollapsed(true)}
               />
@@ -564,6 +604,7 @@ export default function MapPage() {
                   routeLoading={routeLoading}
                   onFocus={handleUserFocus}
                   onFocusPoint={handleFocusPoint}
+                  onFitUserRoute={handleFitUserRoute}
                   onClearFocus={handleClearFocus}
                   compact
                 />
@@ -573,6 +614,166 @@ export default function MapPage() {
         </>
       )}
     </main>
+  );
+}
+
+function formatDistanceCompact(meters: number): string {
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function StopAddressLine({
+  lat,
+  lng,
+  enabled = true,
+}: {
+  lat: number;
+  lng: number;
+  enabled?: boolean;
+}) {
+  const { address, loading } = useReverseGeocode(lat, lng, enabled);
+  if (address) return <span className="truncate">{address}</span>;
+  if (loading) return <span className="truncate opacity-70">Memuat alamat...</span>;
+  return (
+    <span className="truncate font-mono">
+      {lat.toFixed(5)}, {lng.toFixed(5)}
+    </span>
+  );
+}
+
+function RouteStepRow({
+  step,
+  accentColor,
+  isHistorical,
+  onFocusPoint,
+}: {
+  step: RouteFlowStep;
+  accentColor: string;
+  isHistorical: boolean;
+  onFocusPoint: (lat: number, lng: number) => void;
+}) {
+  if (step.kind === "move") {
+    return (
+      <div className="flex items-center gap-2 py-1 pl-3 text-[10px] text-tunet-text-muted">
+        <div className="flex flex-col items-center">
+          <span className="h-2.5 w-px border-l border-dashed border-tunet-border" />
+          <ArrowDown className="h-3 w-3 text-tunet-signal" />
+          <span className="h-2.5 w-px border-l border-dashed border-tunet-border" />
+        </div>
+        <span className="rounded-md bg-tunet-surface/60 px-2 py-0.5 font-mono text-[10px] text-tunet-text-muted">
+          Bergerak{" "}
+          {step.distanceMeters != null ? `±${formatDistanceCompact(step.distanceMeters)}` : ""}
+          {step.durationMinutes != null ? ` · ${formatDuration(step.durationMinutes)}` : ""}
+        </span>
+      </div>
+    );
+  }
+
+  if (step.kind === "stop" && step.stop) {
+    const stop = step.stop;
+    return (
+      <div className="flex items-start justify-between gap-2 rounded-xl border border-tunet-border/80 bg-tunet-surface/85 px-2.5 py-2">
+        <button
+          type="button"
+          onClick={() => onFocusPoint(stop.lat, stop.lng)}
+          className="flex min-w-0 flex-1 items-start gap-2 text-left transition-colors hover:text-tunet-signal"
+        >
+          <span
+            className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white shadow-sm"
+            style={{ backgroundColor: accentColor }}
+          >
+            {stop.stopNumber}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <p className="text-[11px] font-semibold text-tunet-text">
+                Pin {stop.stopNumber}
+              </p>
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[9px] font-semibold",
+                  stop.isOngoing
+                    ? "bg-tunet-green/20 text-tunet-green"
+                    : "bg-tunet-signal/15 text-tunet-signal"
+                )}
+              >
+                {stop.isOngoing
+                  ? `Berhenti ${formatDuration(stop.durationMinutes)}`
+                  : formatDuration(stop.durationMinutes)}
+              </span>
+            </div>
+            <p className="mt-0.5 flex items-center gap-1 text-[10px] text-tunet-text-muted">
+              <StopAddressLine lat={stop.lat} lng={stop.lng} />
+            </p>
+            <p className="mt-0.5 text-[10px] text-tunet-text-muted">
+              {formatTimeWIB(stop.arrivedAt)}
+              {stop.departedAt
+                ? `–${formatTimeWIB(stop.departedAt)} WIB`
+                : " WIB · Masih di lokasi"}
+            </p>
+          </div>
+        </button>
+        <a
+          href={googleMapsUrl(stop.lat, stop.lng)}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Buka Pin ${stop.stopNumber} di Google Maps`}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tunet-text-muted transition-colors hover:bg-tunet-surface-hover hover:text-tunet-signal"
+        >
+          <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
+    );
+  }
+
+  const isStart = step.kind === "start";
+  return (
+    <div className="flex items-start justify-between gap-2 rounded-xl border border-tunet-border/60 bg-tunet-surface/60 px-2.5 py-2">
+      <button
+        type="button"
+        onClick={() => onFocusPoint(step.lat, step.lng)}
+        className="flex min-w-0 flex-1 items-start gap-2 text-left transition-colors hover:text-tunet-signal"
+      >
+        <span
+          className={cn(
+            "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
+            isStart
+              ? "border-tunet-border bg-tunet-bg text-tunet-text"
+              : "border-tunet-green/50 bg-tunet-green/15 text-tunet-green"
+          )}
+        >
+          {isStart ? (
+            <Navigation className="h-2.5 w-2.5" />
+          ) : (
+            <LocateFixed className="h-2.5 w-2.5" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-medium text-tunet-text">
+            {isStart
+              ? "Mulai perjalanan"
+              : isHistorical
+              ? "Titik terakhir"
+              : "Posisi sekarang"}
+          </p>
+          <p className="mt-0.5 flex items-center gap-1 text-[10px] text-tunet-text-muted">
+            <StopAddressLine lat={step.lat} lng={step.lng} />
+          </p>
+          <p className="mt-0.5 text-[10px] text-tunet-text-muted">
+            Pukul {formatTimeWIB(step.time)} WIB
+          </p>
+        </div>
+      </button>
+      <a
+        href={googleMapsUrl(step.lat, step.lng)}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Buka lokasi di Google Maps"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tunet-text-muted transition-colors hover:bg-tunet-surface-hover hover:text-tunet-signal"
+      >
+        <ExternalLink className="h-3 w-3" />
+      </a>
+    </div>
   );
 }
 
@@ -593,6 +794,7 @@ function RosterPanel({
   routeLoading,
   onFocus,
   onFocusPoint,
+  onFitUserRoute,
   onClearFocus,
   onCollapseDesktop,
   compact = false,
@@ -613,52 +815,37 @@ function RosterPanel({
   routeLoading: boolean;
   onFocus: (userId: string) => void;
   onFocusPoint: (lat: number, lng: number) => void;
+  onFitUserRoute: () => void;
   onClearFocus: () => void;
   onCollapseDesktop?: () => void;
   compact?: boolean;
 }) {
+  const [showAllPings, setShowAllPings] = useState(false);
+
   const { address: focusedAddress, loading: loadingFocusedAddress } = useReverseGeocode(
     focusedLocation?.lat,
     focusedLocation?.lng,
     Boolean(focusedLocation)
   );
 
-  const sortedStops = [...routeVisits].sort(
-    (a, b) => a.visit_number - b.visit_number
-  );
-  const sortedPings = [...routePings].sort(
-    (a, b) => a.ping_number - b.ping_number
-  );
-  const routeEvents = [
-    ...sortedStops.map((v) => ({
-      id: `stop-${v.id}`,
-      kind: "stop" as const,
-      time: v.arrived_at,
-      title: `Stop #${v.visit_number}`,
-      subtitle: `${formatTimeWIB(v.arrived_at)}${
-        v.departed_at ? `–${formatTimeWIB(v.departed_at)}` : ""
-      } WIB · Singgah ${formatDuration(v.duration_minutes)}`,
-      lat: v.lat,
-      lng: v.lng,
-    })),
-    ...sortedPings.map((p) => ({
-      id: `ping-${p.id}`,
-      kind: "ping" as const,
-      time: p.created_at,
-      title: `Ping #${p.ping_number}`,
-      subtitle: `${formatTimeWIB(p.created_at)} WIB${
-        p.source === "telegram_live"
-          ? " · Telegram Live"
-          : p.source === "telegram_request"
-          ? " · Bot Telegram"
-          : p.source === "web_app"
-          ? " · Aplikasi Web"
-          : ""
-      }`,
-      lat: p.lat,
-      lng: p.lng,
-    })),
-  ].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
+  const isHistorical = selectedDate !== getSessionDate();
+  const routeSummary = useMemo(() => {
+    if (!focusUserId) return null;
+    return buildUserRouteSummary({
+      userId: focusUserId,
+      visits: routeVisits,
+      pings: routePings,
+      liveLocation: focusedLocation,
+      sessionDate: selectedDate,
+      isHistorical,
+    });
+  }, [focusUserId, routeVisits, routePings, focusedLocation, selectedDate, isHistorical]);
+
+  const userRouteColor = focusedUser
+    ? focusedUser.role === "marketing"
+      ? "#A855F7"
+      : getFocColor(focusedUser.id)
+    : "#10B981";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -669,7 +856,7 @@ function RosterPanel({
               Konteks lapangan
             </p>
             <p className="mt-0.5 text-xs text-tunet-text-muted">
-              Pilih personel untuk lihat lokasi &amp; rute harian
+              Pilih personel untuk lihat alur rute &amp; Pin berhenti
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -708,7 +895,7 @@ function RosterPanel({
           />
         </div>
 
-        {selectedDate !== getSessionDate() && (
+        {isHistorical && (
           <p className="mt-2 text-[10px] text-tunet-text-muted">
             {COPY.pages.map.currentPositionNote}
           </p>
@@ -719,7 +906,10 @@ function RosterPanel({
         {focusedUser && (
           <div className="mb-3 rounded-2xl border border-tunet-signal/25 bg-tunet-signal/8 p-3">
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-tunet-signal/15 font-display text-sm font-semibold text-tunet-signal">
+              <div
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-display text-sm font-semibold text-white"
+                style={{ backgroundColor: userRouteColor }}
+              >
                 {focusedUser.name.charAt(0)}
               </div>
               <div className="min-w-0 flex-1">
@@ -732,7 +922,15 @@ function RosterPanel({
                       {focusedUser.role}
                     </p>
                   </div>
-                  <LocateFixed className="h-4 w-4 shrink-0 text-tunet-signal" />
+                  <button
+                    type="button"
+                    onClick={onFitUserRoute}
+                    title="Pusatkan peta ke seluruh rute"
+                    className="inline-flex items-center gap-1 rounded-lg bg-tunet-signal/15 px-2 py-1 text-[10px] font-medium text-tunet-signal transition-colors hover:bg-tunet-signal/25"
+                  >
+                    <LocateFixed className="h-3 w-3" />
+                    Pusatkan Rute
+                  </button>
                 </div>
                 <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px]">
                   <span className="rounded-lg bg-tunet-bg/70 px-2 py-1.5 text-tunet-text-muted">
@@ -802,56 +1000,92 @@ function RosterPanel({
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[11px] font-medium text-tunet-text">
                       <Route className="h-3.5 w-3.5 text-tunet-signal" />
-                      Rute harian
+                      Alur Perjalanan
                     </span>
-                    <span className="text-[10px] text-tunet-text-muted">
-                      {sortedStops.length} stop · {sortedPings.length} ping
-                    </span>
+                    {routeSummary && (
+                      <span className="text-[10px] text-tunet-text-muted">
+                        {routeSummary.stops.length} Pin (≥15m) ·{" "}
+                        {formatDistanceCompact(routeSummary.totalDistanceMeters)}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 text-[10px] text-tunet-text-muted">
-                    {formatAttendanceDate(selectedDate)}
+                    {formatAttendanceDate(selectedDate)} · Cukup 1 Pin per lokasi (15 mnt pertama)
                   </p>
 
                   {routeLoading ? (
                     <div className="mt-2 space-y-1.5">
-                      <Skeleton className="h-7 w-full rounded-lg" />
-                      <Skeleton className="h-7 w-full rounded-lg" />
+                      <Skeleton className="h-10 w-full rounded-lg" />
+                      <Skeleton className="h-10 w-full rounded-lg" />
                     </div>
-                  ) : routeEvents.length === 0 ? (
+                  ) : !routeSummary || routeSummary.steps.length === 0 ? (
                     <p className="mt-2 text-[10px] leading-relaxed text-tunet-text-muted">
-                      Belum ada riwayat perjalanan pada tanggal ini. Rute tercatat otomatis saat karyawan menyalakan Share Lokasi di web atau Live Location di Telegram.
+                      Belum ada riwayat perjalanan pada tanggal ini. Rute &amp; Pin berhenti otomatis tercatat saat GPS aktif di aplikasi/web atau Live Location Telegram.
                     </p>
                   ) : (
-                    <div className="mt-2 max-h-44 space-y-1.5 overflow-y-auto pr-1">
-                      {routeEvents.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-tunet-border/60 bg-tunet-surface/70 px-2 py-1.5"
-                        >
+                    <>
+                      <div className="mt-2 max-h-60 space-y-0.5 overflow-y-auto pr-1">
+                        {routeSummary.steps.map((step) => (
+                          <RouteStepRow
+                            key={step.id}
+                            step={step}
+                            accentColor={userRouteColor}
+                            isHistorical={isHistorical}
+                            onFocusPoint={onFocusPoint}
+                          />
+                        ))}
+                      </div>
+
+                      {routeSummary.pings.length > 0 && (
+                        <div className="mt-2 border-t border-tunet-border/60 pt-2">
                           <button
                             type="button"
-                            onClick={() => onFocusPoint(item.lat, item.lng)}
-                            className="min-w-0 flex-1 text-left transition-colors hover:text-tunet-signal"
+                            onClick={() => setShowAllPings((v) => !v)}
+                            className="flex w-full items-center justify-between text-[10px] font-medium text-tunet-text-muted hover:text-tunet-signal"
                           >
-                            <p className="truncate text-[11px] font-medium text-tunet-text">
-                              {item.title}
-                            </p>
-                            <p className="truncate text-[10px] text-tunet-text-muted">
-                              {item.subtitle}
-                            </p>
+                            <span>
+                              Riwayat titik GPS ({routeSummary.pings.length} titik)
+                            </span>
+                            {showAllPings ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
                           </button>
-                          <a
-                            href={googleMapsUrl(item.lat, item.lng)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Buka ${item.title} di Google Maps`}
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tunet-text-muted transition-colors hover:bg-tunet-surface-hover hover:text-tunet-signal"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
+
+                          {showAllPings && (
+                            <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto pr-1">
+                              {routeSummary.pings.map((p) => (
+                                <div
+                                  key={p.id}
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-tunet-border/50 bg-tunet-surface/60 px-2 py-1 text-[10px]"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => onFocusPoint(p.lat, p.lng)}
+                                    className="min-w-0 flex-1 truncate text-left text-tunet-text-muted hover:text-tunet-signal"
+                                  >
+                                    #{p.ping_number} · {formatTimeWIB(p.created_at)} WIB ·{" "}
+                                    <span className="font-mono">
+                                      {p.lat.toFixed(4)}, {p.lng.toFixed(4)}
+                                    </span>
+                                  </button>
+                                  <a
+                                    href={googleMapsUrl(p.lat, p.lng)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`Buka titik ${p.ping_number} di Google Maps`}
+                                    className="text-tunet-text-muted hover:text-tunet-signal"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ))}
-                    </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

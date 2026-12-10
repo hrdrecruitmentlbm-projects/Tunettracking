@@ -77,6 +77,8 @@ export interface Location {
   lng: number;
   accuracy?: number;
   updated_at: string;
+  arrived_at?: string;
+  session_date?: string;
   user?: User;
 }
 

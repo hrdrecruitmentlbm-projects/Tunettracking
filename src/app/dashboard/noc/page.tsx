@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   Activity,
@@ -79,6 +80,7 @@ const PRIORITY_WEIGHT: Record<Task["priority"], number> = {
 };
 
 export default function NOCDashboard() {
+  const router = useRouter();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -239,6 +241,9 @@ export default function NOCDashboard() {
               coordsClassName="bottom-4 left-14"
               layerSwitcherClassName="bottom-4 right-3"
               zoomPosition="bottomleft"
+              onSelectUser={(uid) =>
+                router.push(`/dashboard/map?user=${encodeURIComponent(uid)}`)
+              }
             />
 
             <div className="pointer-events-none absolute inset-x-0 top-0 z-[450] h-28 bg-gradient-to-b from-map-scrim/45 via-map-scrim/15 to-transparent" />

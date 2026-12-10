@@ -218,10 +218,45 @@ export async function upsertLocation(
   source: "telegram_live" | "telegram_request" | "web_app" = "web_app"
 ): Promise<{ ok: boolean; error?: string }> {
   const result = await recordLocationUpdate(userId, lat, lng, source, accuracy);
-  if (result.ok) {
-    return { ok: true };
+  if (!result.ok) {
+    return { ok: false, error: result.error };
   }
-  return { ok: false, error: result.error };
+
+  // Ensure route pings are recorded for web/APK updates even when Supabase uses
+  // fix-location-update-rpc.sql (which delegates ping inserts to recordPing),
+  // without duplicating pings if atomic-operations.sql already inserted one.
+  if (source === "web_app") {
+    try {
+      const sessionDate = getSessionDate();
+      const { data: latestPing } = await supabase
+        .from("location_pings")
+        .select("lat, lng, created_at")
+        .eq("user_id", userId)
+        .eq("session_date", sessionDate)
+        .order("ping_number", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const lastAt = latestPing?.created_at
+        ? new Date(String(latestPing.created_at)).getTime()
+        : 0;
+      const ageMs = Date.now() - lastAt;
+      const movedMeters =
+        latestPing &&
+        typeof latestPing.lat === "number" &&
+        typeof latestPing.lng === "number"
+          ? haversineDistance(latestPing.lat, latestPing.lng, lat, lng)
+          : Infinity;
+
+      if (!latestPing || (ageMs >= 15_000 && (movedMeters >= 20 || ageMs >= 90_000))) {
+        await recordPing(userId, lat, lng, source, sessionDate, accuracy);
+      }
+    } catch {
+      // Non-fatal: current location was already saved
+    }
+  }
+
+  return { ok: true };
 }
 
 export async function fetchTags(): Promise<Tag[]> {
@@ -1056,8 +1091,8 @@ export function getFocColor(userId: string): string {
 }
 
 const DAY_RESET_HOUR_JAKARTA = 6;
-const STAY_THRESHOLD_METERS = 100;
-const MIN_STAY_DURATION_MINUTES = 10;
+export const STAY_THRESHOLD_METERS = 100;
+export const MIN_STAY_DURATION_MINUTES = 15;
 
 function haversineDistance(
   lat1: number,
@@ -1177,6 +1212,8 @@ export async function recordLocationUpdate(
     p_lng: lng,
     p_source: source,
     p_accuracy: accuracy ?? null,
+    p_stay_threshold_meters: STAY_THRESHOLD_METERS,
+    p_min_stay_minutes: MIN_STAY_DURATION_MINUTES,
   });
 
   if (error) {
@@ -1273,44 +1310,74 @@ async function recordLocationUpdateDirect(
         // stays are attributed to the day the user actually arrived.
         const visitSessionDate = getSessionDate(arrivedAt);
 
-        const { data: maxVisit } = await supabase
+        const { data: lastVisit } = await supabase
           .from("location_visits")
-          .select("visit_number")
+          .select("id, visit_number, lat, lng, arrived_at, departed_at")
           .eq("user_id", userId)
           .eq("session_date", visitSessionDate)
           .order("visit_number", { ascending: false })
           .limit(1)
           .maybeSingle();
 
-        const nextVisitNumber = (maxVisit?.visit_number ?? 0) + 1;
+        const samePlaceAsLast =
+          lastVisit &&
+          haversineDistance(
+            Number(lastVisit.lat),
+            Number(lastVisit.lng),
+            arrivalLat,
+            arrivalLng
+          ) <= 150 &&
+          (!lastVisit.departed_at ||
+            arrivedAt.getTime() - new Date(String(lastVisit.departed_at)).getTime() <=
+              10 * 60 * 1000);
 
-        const { data: visit, error: visitError } = await supabase
-          .from("location_visits")
-          .insert({
-            user_id: userId,
-            session_date: visitSessionDate,
-            visit_number: nextVisitNumber,
-            lat: arrivalLat,
-            lng: arrivalLng,
-            arrived_at: arrivedAt.toISOString(),
-            departed_at: now,
-            duration_minutes: Math.round(stayMinutes),
-            source,
-          })
-          .select()
-          .single();
-
-        if (visitError) {
-          console.error("[recordLocationUpdateDirect] location_visits insert failed:", visitError);
-          await supabase.from("error_log").insert({
-            source: "recordLocationUpdateDirect",
-            step: "location_visits insert",
-            user_id: userId,
-            error: visitError.message,
-            payload: { sessionDate, visitSessionDate, nextVisitNumber },
-          });
+        if (samePlaceAsLast && lastVisit) {
+          const totalStayMinutes = Math.round(
+            (Date.now() - new Date(String(lastVisit.arrived_at)).getTime()) / 60000
+          );
+          const { data: updatedVisit, error: updateVisitError } = await supabase
+            .from("location_visits")
+            .update({
+              departed_at: now,
+              duration_minutes: Math.max(totalStayMinutes, Math.round(stayMinutes)),
+            })
+            .eq("id", lastVisit.id)
+            .select()
+            .single();
+          if (!updateVisitError && updatedVisit) {
+            newVisit = updatedVisit as LocationVisit;
+          }
         } else {
-          newVisit = visit as LocationVisit;
+          const nextVisitNumber = (lastVisit?.visit_number ?? 0) + 1;
+
+          const { data: visit, error: visitError } = await supabase
+            .from("location_visits")
+            .insert({
+              user_id: userId,
+              session_date: visitSessionDate,
+              visit_number: nextVisitNumber,
+              lat: arrivalLat,
+              lng: arrivalLng,
+              arrived_at: arrivedAt.toISOString(),
+              departed_at: now,
+              duration_minutes: Math.round(stayMinutes),
+              source,
+            })
+            .select()
+            .single();
+
+          if (visitError) {
+            console.error("[recordLocationUpdateDirect] location_visits insert failed:", visitError);
+            await supabase.from("error_log").insert({
+              source: "recordLocationUpdateDirect",
+              step: "location_visits insert",
+              user_id: userId,
+              error: visitError.message,
+              payload: { sessionDate, visitSessionDate, nextVisitNumber },
+            });
+          } else {
+            newVisit = visit as LocationVisit;
+          }
         }
       }
 

@@ -251,17 +251,21 @@ function createInitialStore(): MockStore {
       {
         id: "loc-1",
         user_id: "33333333-3333-3333-3333-333333333333",
-        lat: -6.9185,
-        lng: 107.6195,
+        lat: -6.8902,
+        lng: 107.6148,
         accuracy: 10,
+        arrived_at: new Date(Date.now() - 22 * 60_000).toISOString(),
+        session_date: today,
         updated_at: now,
       },
       {
         id: "loc-2",
         user_id: "44444444-4444-4444-4444-444444444444",
-        lat: -6.886,
-        lng: 107.614,
+        lat: -6.9125,
+        lng: 107.6215,
         accuracy: 15,
+        arrived_at: new Date(Date.now() - 6 * 60_000).toISOString(),
+        session_date: today,
         updated_at: now,
       },
       {
@@ -270,11 +274,72 @@ function createInitialStore(): MockStore {
         lat: -6.922,
         lng: 107.6095,
         accuracy: 8,
+        arrived_at: new Date(Date.now() - 18 * 60_000).toISOString(),
+        session_date: today,
         updated_at: now,
       },
     ],
-    location_pings: [],
-    location_visits: [],
+    location_pings: [
+      {
+        id: "ping-demo-1",
+        user_id: "33333333-3333-3333-3333-333333333333",
+        session_date: today,
+        ping_number: 1,
+        lat: -6.9175,
+        lng: 107.6191,
+        accuracy: 12,
+        source: "web_app",
+        created_at: new Date(Date.now() - 140 * 60_000).toISOString(),
+      },
+      {
+        id: "ping-demo-2",
+        user_id: "33333333-3333-3333-3333-333333333333",
+        session_date: today,
+        ping_number: 2,
+        lat: -6.9098,
+        lng: 107.6182,
+        accuracy: 10,
+        source: "web_app",
+        created_at: new Date(Date.now() - 125 * 60_000).toISOString(),
+      },
+      {
+        id: "ping-demo-3",
+        user_id: "33333333-3333-3333-3333-333333333333",
+        session_date: today,
+        ping_number: 3,
+        lat: -6.9014,
+        lng: 107.6163,
+        accuracy: 9,
+        source: "web_app",
+        created_at: new Date(Date.now() - 95 * 60_000).toISOString(),
+      },
+      {
+        id: "ping-demo-4",
+        user_id: "33333333-3333-3333-3333-333333333333",
+        session_date: today,
+        ping_number: 4,
+        lat: -6.8902,
+        lng: 107.6148,
+        accuracy: 10,
+        source: "web_app",
+        created_at: new Date(Date.now() - 22 * 60_000).toISOString(),
+      },
+    ],
+    location_visits: [
+      {
+        id: "visit-demo-1",
+        user_id: "33333333-3333-3333-3333-333333333333",
+        session_date: today,
+        visit_number: 1,
+        lat: -6.9014,
+        lng: 107.6163,
+        arrived_at: new Date(Date.now() - 95 * 60_000).toISOString(),
+        departed_at: new Date(Date.now() - 62 * 60_000).toISOString(),
+        duration_minutes: 33,
+        source: "web_app",
+        created_at: new Date(Date.now() - 62 * 60_000).toISOString(),
+      },
+    ],
     notifications: [],
     prospect_statuses: [
       { id: "ps-1", key: "belum_diproses", label: "Belum Diproses", color: "#6B7280", sort_order: 10, is_deletable: false },
@@ -728,12 +793,78 @@ export function createMockSupabaseClient(): SupabaseClient {
         return { data: null, error: null };
       }
       if (fnName === "record_location_update") {
+        const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Jakarta" });
+        const minStay = Number(params.p_min_stay_minutes ?? 15);
+        const threshold = Number(params.p_stay_threshold_meters ?? 100);
         const existing = store.locations.find((l) => l.user_id === params.p_user_id);
+        let newVisit: Row | undefined;
         if (existing) {
+          const prevLat = Number(existing.lat);
+          const prevLng = Number(existing.lng);
+          const dLat = ((Number(params.p_lat) - prevLat) * Math.PI) / 180;
+          const dLng = ((Number(params.p_lng) - prevLng) * Math.PI) / 180;
+          const a =
+            Math.sin(dLat / 2) ** 2 +
+            Math.cos((prevLat * Math.PI) / 180) *
+              Math.cos((Number(params.p_lat) * Math.PI) / 180) *
+              Math.sin(dLng / 2) ** 2;
+          const dist = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+          if (dist >= threshold) {
+            const arrived = new Date(String(existing.arrived_at || existing.updated_at || now));
+            const stayMins = (Date.now() - arrived.getTime()) / 60000;
+            if (stayMins >= minStay) {
+              const userVisits = store.location_visits
+                .filter((v) => v.user_id === params.p_user_id && v.session_date === today)
+                .sort((x, y) => Number(x.visit_number) - Number(y.visit_number));
+              const lastVisit = userVisits[userVisits.length - 1];
+              let coalesced = false;
+              if (lastVisit) {
+                const lvLat = Number(lastVisit.lat);
+                const lvLng = Number(lastVisit.lng);
+                const ldLat = ((prevLat - lvLat) * Math.PI) / 180;
+                const ldLng = ((prevLng - lvLng) * Math.PI) / 180;
+                const la =
+                  Math.sin(ldLat / 2) ** 2 +
+                  Math.cos((lvLat * Math.PI) / 180) *
+                    Math.cos((prevLat * Math.PI) / 180) *
+                    Math.sin(ldLng / 2) ** 2;
+                const lvDist = 6371000 * 2 * Math.atan2(Math.sqrt(la), Math.sqrt(1 - la));
+                const gapMs = lastVisit.departed_at
+                  ? arrived.getTime() - new Date(String(lastVisit.departed_at)).getTime()
+                  : 0;
+                if (lvDist <= 150 && gapMs <= 10 * 60 * 1000) {
+                  lastVisit.departed_at = now;
+                  lastVisit.duration_minutes = Math.round(
+                    (Date.now() - new Date(String(lastVisit.arrived_at)).getTime()) / 60000
+                  );
+                  newVisit = lastVisit;
+                  coalesced = true;
+                }
+              }
+              if (!coalesced) {
+                newVisit = {
+                  id: crypto.randomUUID(),
+                  user_id: params.p_user_id,
+                  session_date: today,
+                  visit_number: userVisits.length + 1,
+                  lat: prevLat,
+                  lng: prevLng,
+                  arrived_at: arrived.toISOString(),
+                  departed_at: now,
+                  duration_minutes: Math.round(stayMins),
+                  source: params.p_source ?? "web_app",
+                  created_at: now,
+                };
+                store.location_visits.push(newVisit);
+              }
+            }
+            existing.arrived_at = now;
+          }
           existing.lat = params.p_lat;
           existing.lng = params.p_lng;
           existing.accuracy = params.p_accuracy ?? null;
           existing.updated_at = now;
+          existing.session_date = today;
         } else {
           store.locations.push({
             id: crypto.randomUUID(),
@@ -741,10 +872,19 @@ export function createMockSupabaseClient(): SupabaseClient {
             lat: params.p_lat,
             lng: params.p_lng,
             accuracy: params.p_accuracy ?? null,
+            arrived_at: now,
+            session_date: today,
             updated_at: now,
           });
         }
-        return { data: { ok: true }, error: null };
+        return {
+          data: {
+            ok: true,
+            newVisit,
+            stayedAt: { lat: Number(params.p_lat), lng: Number(params.p_lng) },
+          },
+          error: null,
+        };
       }
       if (fnName === "claim_notification") {
         const notif = store.notifications.find((n) => n.id === params.p_notification_id);

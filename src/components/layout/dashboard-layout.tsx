@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Sidebar } from "./sidebar";
 import { BottomNav } from "./bottom-nav";
@@ -9,9 +10,14 @@ import { SessionWarningDialog } from "./session-warning-dialog";
 import { CommandPalette } from "./command-palette";
 import { AttendanceAlarmMonitor } from "@/components/attendance/attendance-alarm-monitor";
 import { FieldLocationTracker } from "@/components/map/field-location-tracker";
-import { NativeBridge } from "@/components/native/native-bridge";
 import { OverdueDeadlineMonitor } from "@/components/tasks/overdue-deadline-monitor";
+import { isNativeApp } from "@/lib/native";
 import { User } from "@/types";
+
+const NativeBridge = dynamic(
+  () => import("@/components/native/native-bridge").then((m) => m.NativeBridge),
+  { ssr: false }
+);
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSessionTimer } from "@/hooks/use-session-timer";
@@ -113,7 +119,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       >
         <div aria-live="polite" aria-atomic="true" className="sr-only" id="tutrack-live-region" />
         <FieldLocationTracker user={user} />
-        <NativeBridge user={user} />
+        {isNativeApp() && <NativeBridge user={user} />}
         {children}
         <VersionChecker />
         <AttendanceAlarmMonitor />

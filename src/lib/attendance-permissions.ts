@@ -1,8 +1,6 @@
 "use client";
 
-import { registerPlugin } from "@capacitor/core";
-import { PushNotifications } from "@capacitor/push-notifications";
-import { isNativeApp } from "@/lib/native";
+import { getBackgroundGeolocationPlugin, isNativeApp } from "@/lib/native";
 
 export type SinglePermissionStatus =
   | "granted"
@@ -16,18 +14,14 @@ export interface AttendancePermissionState {
   allGranted: boolean;
 }
 
-interface BackgroundGeolocationSettingsPlugin {
-  openSettings(): Promise<void>;
-}
-
-const BackgroundGeolocationSettings =
-  registerPlugin<BackgroundGeolocationSettingsPlugin>("BackgroundGeolocation");
-
 async function checkNotificationPermission(): Promise<SinglePermissionStatus> {
   if (typeof window === "undefined") return "unsupported";
 
   if (isNativeApp()) {
     try {
+      const { PushNotifications } = await import(
+        "@capacitor/push-notifications"
+      );
       const perm = await PushNotifications.checkPermissions();
       if (perm.receive === "granted") return "granted";
       if (perm.receive === "denied") return "denied";
@@ -87,6 +81,9 @@ export async function requestAttendancePermissions(): Promise<AttendancePermissi
   if (notifications !== "granted" && notifications !== "unsupported") {
     if (isNativeApp()) {
       try {
+        const { PushNotifications } = await import(
+          "@capacitor/push-notifications"
+        );
         const perm = await PushNotifications.requestPermissions();
         if (perm.receive === "granted") {
           notifications = "granted";
@@ -169,7 +166,9 @@ export async function requestAttendancePermissions(): Promise<AttendancePermissi
 export async function openNativeAppSettings(): Promise<boolean> {
   if (!isNativeApp()) return false;
   try {
-    await BackgroundGeolocationSettings.openSettings();
+    const plugin = await getBackgroundGeolocationPlugin();
+    if (!plugin) return false;
+    await plugin.openSettings();
     return true;
   } catch {
     return false;

@@ -5,11 +5,18 @@ import { MapContainer, TileLayer, Marker, Popup, Polyline, ZoomControl, useMap }
 import L from "leaflet";
 import { Location, Task } from "@/types";
 import { fetchLocations, fetchTasks, fetchVisits, fetchPings, getFocColor, getSessionDate, LocationVisit, LocationPing } from "@/lib/db";
+import {
+  buildUserRouteSummary,
+  computeDistanceMeters,
+  DerivedStop,
+  downsampleWaypoints,
+  UserRouteSummary,
+} from "@/lib/route-stops";
 import { supabase } from "@/lib/supabase";
 import { getRelativeTime } from "@/lib/time";
 import { googleMapsUrl, useReverseGeocode } from "@/lib/geocode";
 import { useIncrementalLocations } from "@/hooks/use-incremental-locations";
-import { Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, MapPinOff, Moon, Satellite } from "lucide-react";
+import { Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, MapPinOff, Moon, Navigation, Route as RouteIcon, Satellite } from "lucide-react";
 import { COPY } from "@/lib/copy";
 import { CoordsHUD } from "./coords-hud";
 import { cn } from "@/lib/utils";
@@ -25,7 +32,7 @@ L.Icon.Default.mergeOptions({
 const MAP_STYLE_STORAGE_KEY = "tutrack-map-style";
 const OSRM_BASE = "https://router.project-osrm.org/route/v1/driving";
 
-// Module-level route cache: key = sorted lat,lng pairs joined → OSRM route coords
+// Module-level route cache: key = sampled lat,lng pairs joined → OSRM route coords
 // Prevents redundant API calls when the map re-renders with the same points.
 const routeCache = new Map<string, [number, number][]>();
 
@@ -36,12 +43,13 @@ function cacheKey(points: [number, number][]): string {
 async function fetchOSRMRoute(points: [number, number][]): Promise<[number, number][]> {
   if (points.length < 2) return points;
 
-  const key = cacheKey(points);
+  const sampled = downsampleWaypoints(points, 22);
+  const key = cacheKey(sampled);
   const cached = routeCache.get(key);
   if (cached) return cached;
 
   // OSRM expects lng,lat pairs
-  const coords = points.map((p) => `${p[1]},${p[0]}`).join(";");
+  const coords = sampled.map((p) => `${p[1]},${p[0]}`).join(";");
   const url = `${OSRM_BASE}/${coords}?overview=full&geometries=geojson`;
 
   try {
@@ -149,53 +157,189 @@ function createCustomIcon(
   });
 }
 
-function createVisitIcon(color: string, number: number) {
+function createStopPinIcon(color: string, stopNumber: number, isOngoing: boolean) {
   return L.divIcon({
     className: "visit-marker",
     html: `
-      <div style="
-        width: 26px;
-        height: 26px;
-        border-radius: 50%;
-        background: ${color};
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: white;
-        font-weight: bold;
-        font-size: 12px;
-        box-shadow: 0 0 0 2px rgba(255,255,255,0.9);
-      ">${number}</div>
+      <div style="position: relative; display: flex; flex-direction: column; align-items: center;">
+        ${
+          isOngoing
+            ? `<span style="
+                position: absolute;
+                top: -4px;
+                left: 50%;
+                width: 38px;
+                height: 38px;
+                margin-left: -19px;
+                border-radius: 50%;
+                border: 2px solid ${color};
+                opacity: 0.55;
+                animation: pulse 1.8s infinite;
+              "></span>`
+            : ""
+        }
+        <div style="
+          width: 30px;
+          height: 30px;
+          border-radius: 50%;
+          background: ${color};
+          border: 2.5px solid #ffffff;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: #ffffff;
+          font-weight: 800;
+          font-size: 13px;
+          box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+        ">${stopNumber}</div>
+        <div style="
+          width: 0;
+          height: 0;
+          border-left: 5px solid transparent;
+          border-right: 5px solid transparent;
+          border-top: 7px solid ${color};
+          margin-top: -2px;
+        "></div>
+        <div style="
+          margin-top: 2px;
+          white-space: nowrap;
+          background: rgba(15, 23, 42, 0.92);
+          color: #f8fafc;
+          border: 1px solid ${color};
+          border-radius: 9999px;
+          padding: 1px 6px;
+          font-size: 10px;
+          font-weight: 700;
+          line-height: 1.2;
+          box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+        ">Pin ${stopNumber}</div>
+      </div>
     `,
-    iconSize: [26, 26],
-    iconAnchor: [13, 13],
-    popupAnchor: [0, -13],
+    iconSize: [36, 52],
+    iconAnchor: [18, 35],
+    popupAnchor: [0, -36],
   });
 }
 
-function createPingIcon(color: string, number: number) {
+function createStartIcon(color: string) {
+  return L.divIcon({
+    className: "route-start-marker",
+    html: `
+      <div style="display: flex; flex-direction: column; align-items: center;">
+        <div style="
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          background: #0f172a;
+          color: #f8fafc;
+          border: 2px solid ${color};
+          border-radius: 9999px;
+          padding: 2px 7px;
+          font-size: 10px;
+          font-weight: 700;
+          white-space: nowrap;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+        ">
+          <span style="width: 7px; height: 7px; border-radius: 50%; background: ${color}; display: inline-block;"></span>
+          Mulai
+        </div>
+      </div>
+    `,
+    iconSize: [58, 22],
+    iconAnchor: [29, 11],
+    popupAnchor: [0, -14],
+  });
+}
+
+function createBreadcrumbIcon(color: string) {
   return L.divIcon({
     className: "ping-marker",
     html: `
       <div style="
-        width: 22px;
-        height: 22px;
+        width: 10px;
+        height: 10px;
         border-radius: 50%;
-        background: #0f172a;
-        border: 2px solid ${color};
+        background: ${color};
+        border: 2px solid #ffffff;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.55);
+      "></div>
+    `,
+    iconSize: [10, 10],
+    iconAnchor: [5, 5],
+    popupAnchor: [0, -8],
+  });
+}
+
+function createArrowIcon(color: string, bearingDeg: number) {
+  return L.divIcon({
+    className: "route-arrow-marker",
+    html: `
+      <div style="
+        width: 18px;
+        height: 18px;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: ${color};
-        font-weight: bold;
-        font-size: 11px;
-        box-shadow: 0 0 0 1px rgba(0,0,0,0.4);
-      ">${number}</div>
+        transform: rotate(${bearingDeg.toFixed(1)}deg);
+        pointer-events: none;
+      ">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M8 2L13.5 13L8 10.4L2.5 13L8 2Z" fill="${color}" stroke="#0f172a" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+      </div>
     `,
-    iconSize: [22, 22],
-    iconAnchor: [11, 11],
-    popupAnchor: [0, -11],
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
   });
+}
+
+interface RouteArrowPoint {
+  lat: number;
+  lng: number;
+  bearing: number;
+}
+
+function computeSegmentBearing(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const cosLat = Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+  const dx = (lng2 - lng1) * cosLat;
+  const dy = lat2 - lat1;
+  const rad = Math.atan2(dx, dy);
+  return (rad * 180) / Math.PI;
+}
+
+function computeRouteArrows(coords: [number, number][], maxArrows: number = 14): RouteArrowPoint[] {
+  if (coords.length < 2) return [];
+
+  let totalMeters = 0;
+  for (let i = 1; i < coords.length; i++) {
+    totalMeters += computeDistanceMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+  }
+  if (totalMeters < 80) return [];
+
+  const minSpacing =
+    totalMeters < 500 ? 110 : Math.max(240, totalMeters / maxArrows);
+  const arrows: RouteArrowPoint[] = [];
+  let accumSinceLast = minSpacing * 0.5;
+
+  for (let i = 1; i < coords.length; i++) {
+    const [lat1, lng1] = coords[i - 1];
+    const [lat2, lng2] = coords[i];
+    const segDist = computeDistanceMeters(lat1, lng1, lat2, lng2);
+    if (segDist < 5) continue;
+
+    accumSinceLast += segDist;
+    if (accumSinceLast >= minSpacing) {
+      arrows.push({
+        lat: (lat1 + lat2) / 2,
+        lng: (lng1 + lng2) / 2,
+        bearing: computeSegmentBearing(lat1, lng1, lat2, lng2),
+      });
+      accumSinceLast = 0;
+      if (arrows.length >= maxArrows) break;
+    }
+  }
+
+  return arrows;
 }
 
 function MapFocusController({
@@ -369,18 +513,125 @@ function PopupLocationDetails({
   );
 }
 
+function StopPinMarker({
+  stop,
+  color,
+  isFocused,
+}: {
+  stop: DerivedStop;
+  color: string;
+  isFocused: boolean;
+}) {
+  const [opened, setOpened] = useState(false);
+
+  return (
+    <Marker
+      position={[stop.lat, stop.lng]}
+      icon={createStopPinIcon(color, stop.stopNumber, stop.isOngoing)}
+      zIndexOffset={isFocused ? 850 : 500}
+      eventHandlers={{
+        popupopen: () => setOpened(true),
+      }}
+    >
+      <Popup minWidth={230}>
+        <div className="p-0.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold text-gray-900">
+              Pin {stop.stopNumber} · Pemberhentian
+            </p>
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                stop.isOngoing
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-100 text-slate-700"
+              )}
+            >
+              {stop.isOngoing ? "Sedang berhenti" : "≥ 15 mnt"}
+            </span>
+          </div>
+          <div className="space-y-0.5 text-xs text-gray-600">
+            <p>Tiba: {formatTimeWIB(stop.arrivedAt)} WIB</p>
+            <p>
+              {stop.departedAt
+                ? `Berangkat: ${formatTimeWIB(stop.departedAt)} WIB`
+                : "Status: Masih berada di lokasi"}
+            </p>
+            <p className="font-semibold text-gray-800">
+              Durasi berhenti: {formatDuration(stop.durationMinutes)}
+            </p>
+            <p className="text-[11px] text-gray-500">
+              Dihitung dari 15 menit pertama; tidak dibuat pin ulang selama masih di tempat yang sama.
+            </p>
+          </div>
+          <PopupLocationDetails
+            lat={stop.lat}
+            lng={stop.lng}
+            updatedAt={stop.departedAt ?? stop.arrivedAt}
+            geocodeEnabled={opened || isFocused}
+          />
+        </div>
+      </Popup>
+    </Marker>
+  );
+}
+
+function StartRouteMarker({
+  lat,
+  lng,
+  time,
+  color,
+  userName,
+}: {
+  lat: number;
+  lng: number;
+  time: string;
+  color: string;
+  userName?: string;
+}) {
+  const [opened, setOpened] = useState(false);
+
+  return (
+    <Marker
+      position={[lat, lng]}
+      icon={createStartIcon(color)}
+      zIndexOffset={250}
+      eventHandlers={{
+        popupopen: () => setOpened(true),
+      }}
+    >
+      <Popup minWidth={220}>
+        <div className="p-0.5">
+          <p className="text-sm font-bold text-gray-900">
+            Titik Mulai{userName ? ` · ${userName}` : ""}
+          </p>
+          <p className="text-xs text-gray-500">Awal pergerakan hari ini</p>
+          <PopupLocationDetails
+            lat={lat}
+            lng={lng}
+            updatedAt={time}
+            geocodeEnabled={opened}
+          />
+        </div>
+      </Popup>
+    </Marker>
+  );
+}
+
 function LiveLocationMarker({
   location,
   color,
   initials,
   hasOverdue,
   isHighlighted,
+  onSelectUser,
 }: {
   location: Location;
   color: string;
   initials: string;
   hasOverdue: boolean;
   isHighlighted: boolean;
+  onSelectUser?: (userId: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
   const user = location.user;
@@ -411,6 +662,16 @@ function LiveLocationMarker({
             accuracy={location.accuracy}
             geocodeEnabled={opened || isHighlighted}
           />
+          {onSelectUser && (
+            <button
+              type="button"
+              onClick={() => onSelectUser(user.id)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-200"
+            >
+              <RouteIcon className="h-3 w-3 text-emerald-700" />
+              Lihat Alur Rute &amp; Pin
+            </button>
+          )}
         </div>
       </Popup>
     </Marker>
@@ -423,6 +684,7 @@ function HistoricalEndpointMarker({
   initials,
   isHighlighted,
   sessionDate,
+  onSelectUser,
 }: {
   endpoint: {
     key: string;
@@ -438,6 +700,7 @@ function HistoricalEndpointMarker({
   initials: string;
   isHighlighted: boolean;
   sessionDate: string;
+  onSelectUser?: (userId: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
   const firstName = endpoint.userName.trim().split(/\s+/)[0] || endpoint.userName;
@@ -466,6 +729,16 @@ function HistoricalEndpointMarker({
             }`}
             geocodeEnabled={opened || isHighlighted}
           />
+          {onSelectUser && (
+            <button
+              type="button"
+              onClick={() => onSelectUser(endpoint.userId)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-200"
+            >
+              <Navigation className="h-3 w-3 text-emerald-700" />
+              Lihat Alur Rute &amp; Pin
+            </button>
+          )}
         </div>
       </Popup>
     </Marker>
@@ -579,6 +852,8 @@ interface RadarMapProps {
   layerSwitcherClassName?: string;
   zoomPosition?: "topleft" | "bottomleft" | "topright" | "bottomright";
   hideOverlayControls?: boolean;
+  onSelectUser?: (userId: string) => void;
+  fitRouteSignal?: number;
 }
 
 export function RadarMap({
@@ -595,6 +870,8 @@ export function RadarMap({
   layerSwitcherClassName,
   zoomPosition = "topleft",
   hideOverlayControls = false,
+  onSelectUser,
+  fitRouteSignal = 0,
 }: RadarMapProps) {
   const [mapStyle, setMapStyle] = useState<MapStyle>(() => {
     if (typeof window === "undefined") return "streets";
@@ -680,57 +957,46 @@ export function RadarMap({
     };
   }, [sessionDate, refreshKey, reloadVisits, reloadPings]);
 
-  // Fetch OSRM road-following routes for each user's ping/visit polyline.
-  // Runs whenever pings or visits change. Falls back to straight lines on error.
+  // Build unified OSRM road-following routes for each user's chronological flow.
+  // Combines pings, >=15m stops, and live position (downsampled <= 22 waypoints).
   useEffect(() => {
-    const pingsByUser = new Map<string, LocationPing[]>();
-    for (const p of pings) {
-      const list = pingsByUser.get(p.user_id) ?? [];
-      list.push(p);
-      pingsByUser.set(p.user_id, list);
-    }
-
-    const visitsByUser = new Map<string, LocationVisit[]>();
-    for (const v of visits) {
-      const list = visitsByUser.get(v.user_id) ?? [];
-      list.push(v);
-      visitsByUser.set(v.user_id, list);
-    }
-
-    const allUserIds = new Set([...pingsByUser.keys(), ...visitsByUser.keys()]);
+    const userIds = new Set<string>([
+      ...pings.map((p) => p.user_id),
+      ...visits.map((v) => v.user_id),
+    ]);
     let cancelled = false;
 
     async function fetchAllRoutes() {
       const newRoutes = new Map<string, [number, number][]>();
 
-      for (const userId of allUserIds) {
-        // Ping route: pings sorted by ping_number + current position
-        const userPings = (pingsByUser.get(userId) ?? [])
-          .sort((a, b) => a.ping_number - b.ping_number);
-        const pingPoints: [number, number][] = userPings.map((p) => [p.lat, p.lng]);
-        if (pingPoints.length >= 2) {
-          const route = await fetchOSRMRoute(pingPoints);
-          if (cancelled) return;
-          newRoutes.set(`ping-${userId}`, route);
-        }
+      for (const userId of userIds) {
+        const liveLoc = locations.find((l) => l.user_id === userId) ?? null;
+        const summary = buildUserRouteSummary({
+          userId,
+          visits,
+          pings,
+          liveLocation: liveLoc,
+          sessionDate: effectiveSessionDate,
+          isHistorical,
+        });
 
-        // Visit route: visits sorted by visit_number
-        const userVisits = (visitsByUser.get(userId) ?? [])
-          .sort((a, b) => a.visit_number - b.visit_number);
-        const visitPoints: [number, number][] = userVisits.map((v) => [v.lat, v.lng]);
-        if (visitPoints.length >= 2) {
-          const route = await fetchOSRMRoute(visitPoints);
+        if (summary.waypointsForRouting.length >= 2) {
+          const route = await fetchOSRMRoute(summary.waypointsForRouting);
           if (cancelled) return;
-          newRoutes.set(`visit-${userId}`, route);
+          newRoutes.set(`flow-${userId}`, route);
         }
       }
 
-      setRoutes(newRoutes);
+      if (!cancelled) {
+        setRoutes(newRoutes);
+      }
     }
 
     fetchAllRoutes();
-    return () => { cancelled = true; };
-  }, [pings, visits]);
+    return () => {
+      cancelled = true;
+    };
+  }, [pings, visits, locations, effectiveSessionDate, isHistorical]);
 
   const center: [number, number] = [-7.4833, 109.2333];
 
@@ -774,15 +1040,54 @@ export function RadarMap({
   };
 
   const basemap = getBasemapSpec(mapStyle, useTileBackup);
-  const routeLineColor =
-    mapStyle === "hybrid" || mapStyle === "dark" ? "#38BDF8" : "#0284C7";
-  const pingRouteLineColor =
-    mapStyle === "hybrid" || mapStyle === "dark" ? "#7DD3FC" : "#0EA5E9";
 
-  const fitPoints: [number, number][] = visibleLocations.map((loc) => [
-    Number(loc.lat),
-    Number(loc.lng),
-  ]);
+  const visibleUserIds = new Set(visibleLocations.map((loc) => loc.user_id));
+
+  // Build route summaries (path flow + automatic >= 15m Pin 1/2/3 stops) for visible/focused users
+  const routeUserIds = new Set<string>();
+  for (const loc of visibleLocations) routeUserIds.add(loc.user_id);
+  for (const v of visits) {
+    if (focusUserId ? v.user_id === focusUserId : visibleUserIds.size === 0 || visibleUserIds.has(v.user_id)) {
+      routeUserIds.add(v.user_id);
+    }
+  }
+  for (const p of pings) {
+    if (focusUserId ? p.user_id === focusUserId : visibleUserIds.size === 0 || visibleUserIds.has(p.user_id)) {
+      routeUserIds.add(p.user_id);
+    }
+  }
+
+  const routeSummaries: UserRouteSummary[] = [];
+  for (const userId of routeUserIds) {
+    if (focusUserId && userId !== focusUserId) continue;
+    const liveLoc = locations.find((l) => l.user_id === userId) ?? null;
+    const summary = buildUserRouteSummary({
+      userId,
+      visits,
+      pings,
+      liveLocation: liveLoc,
+      sessionDate: effectiveSessionDate,
+      isHistorical,
+    });
+    if (summary.pathPoints.length > 0 || summary.stops.length > 0) {
+      routeSummaries.push(summary);
+    }
+  }
+
+  const focusedSummary = focusUserId
+    ? routeSummaries.find((s) => s.userId === focusUserId) ?? null
+    : null;
+
+  const fitPoints: [number, number][] =
+    focusedSummary && focusedSummary.pathPoints.length > 0
+      ? focusedSummary.pathPoints
+      : visibleLocations.map((loc) => [Number(loc.lat), Number(loc.lng)]);
+
+  const getUserRouteColor = (userId: string) => {
+    const loc = locations.find((l) => l.user_id === userId);
+    if (loc?.user?.role === "marketing") return "#A855F7";
+    return getFocColor(userId);
+  };
 
   const getMarkerColor = (location: Location) => {
     if (showRoles.includes("foc") && location.user?.role === "foc") {
@@ -807,9 +1112,7 @@ export function RadarMap({
     return "#F59E0B";
   };
 
-  const visibleUserIds = new Set(visibleLocations.map((loc) => loc.user_id));
-
-  // Group visits by user (filtered to focused user if selected, else visible role users)
+  // Group visits & pings for historical endpoints fallback
   const visitsByUser = new Map<string, LocationVisit[]>();
   for (const v of visits) {
     if (focusUserId ? v.user_id !== focusUserId : visibleUserIds.size > 0 && !visibleUserIds.has(v.user_id)) {
@@ -820,7 +1123,6 @@ export function RadarMap({
     visitsByUser.set(v.user_id, list);
   }
 
-  // Group pings by user (filtered to focused user if selected, else visible role users)
   const pingsByUser = new Map<string, LocationPing[]>();
   for (const p of pings) {
     if (focusUserId ? p.user_id !== focusUserId : visibleUserIds.size > 0 && !visibleUserIds.has(p.user_id)) {
@@ -904,6 +1206,7 @@ export function RadarMap({
             initials={initials}
             isHighlighted={isHighlighted}
             sessionDate={effectiveSessionDate}
+            onSelectUser={onSelectUser}
           />
         );
       });
@@ -1002,7 +1305,7 @@ export function RadarMap({
           focusPoint={focusPoint}
           isHistorical={isHistorical}
         />
-        <MapFitTrigger fitSignal={fitSignal} points={fitPoints} />
+        <MapFitTrigger fitSignal={fitSignal + fitRouteSignal} points={fitPoints} />
         <MapResizeController layoutKey={layoutKey} />
         {!hideOverlayControls && <CoordsHUD className={coordsClassName} />}
         <TileLayer
@@ -1032,134 +1335,132 @@ export function RadarMap({
           />
         )}
 
-        {/* Render ping polylines + numbered ping markers per user */}
-        {Array.from(pingsByUser.entries()).map(([userId, userPings]) => {
-          const color = getFocColor(userId);
-          const currentLoc = visibleLocations.find((l) => l.user_id === userId);
-          const sortedPings = [...userPings].sort((a, b) => a.ping_number - b.ping_number);
+        {/* Render unified travel flow polylines, directional arrows, start points, breadcrumbs, and >=15m Stop Pins */}
+        {routeSummaries.map((summary) => {
+          const userId = summary.userId;
+          const userColor = getUserRouteColor(userId);
+          const userObj = locations.find((l) => l.user_id === userId)?.user;
+          const isFocused = focusUserId === userId;
+          const routeCoords = routes.get(`flow-${userId}`) ?? summary.pathPoints;
+          const arrows = computeRouteArrows(routeCoords, isFocused ? 16 : 8);
 
-          // Polyline: ping 1 -> ping 2 -> ... -> endpoint
-          // For today, endpoint is the current (live) position.
-          // For historical dates, endpoint is the last ping of that day.
-          const points: [number, number][] = sortedPings.map((p) => [p.lat, p.lng]);
-          if (currentLoc && !isHistorical) {
-            points.push([Number(currentLoc.lat), Number(currentLoc.lng)]);
-          }
-
-          // Use OSRM road-following route if available, otherwise straight line
-          const routeKey = `ping-${userId}`;
-          const routeCoords = routes.get(routeKey) ?? points;
-
-          return (
-            <div key={`pings-${userId}`}>
-              {routeCoords.length >= 2 && (
-                <Polyline
-                  positions={routeCoords}
-                  pathOptions={{ color: pingRouteLineColor, weight: 2.5, opacity: 0.78, dashArray: "5 6" }}
-                />
-              )}
-              {sortedPings.map((p) => (
-                <Marker
-                  key={p.id}
-                  position={[p.lat, p.lng]}
-                  icon={createPingIcon(color, p.ping_number)}
-                >
-                  <Popup>
-                    <div className="p-1 space-y-1">
-                      <p className="font-bold text-gray-900">Ping #{p.ping_number}</p>
-                      <p className="font-mono text-xs text-gray-600">
-                        {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
-                      </p>
-                      <p className="text-xs text-gray-500">
-                        {formatTimeWIB(p.created_at)} WIB
-                      </p>
-                      {p.source && (
-                        <p className="text-xs text-gray-500">via {p.source}</p>
-                      )}
-                      <a
-                        href={googleMapsUrl(p.lat, p.lng)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                        Google Maps
-                      </a>
-                    </div>
-                  </Popup>
-                </Marker>
-              ))}
-            </div>
+          const startTooCloseToFirstStop = Boolean(
+            summary.startPoint &&
+              summary.stops.length > 0 &&
+              computeDistanceMeters(
+                summary.startPoint.lat,
+                summary.startPoint.lng,
+                summary.stops[0].lat,
+                summary.stops[0].lng
+              ) < 40
           );
-        })}
-
-        {/* Render visit polylines + numbered stop markers per user */}
-        {Array.from(visitsByUser.entries()).map(([userId, userVisits]) => {
-          const color = getFocColor(userId);
-          const currentLoc = visibleLocations.find((l) => l.user_id === userId);
-          const userPings = pingsByUser.get(userId) ?? [];
-          const lastPing = userPings.length
-            ? [...userPings].sort((a, b) => a.ping_number - b.ping_number).at(-1)
-            : null;
-
-          // Polyline: visit 1 -> visit 2 -> visit 3 -> ... -> endpoint
-          // For today, endpoint is the current (live) position.
-          // For historical dates, endpoint is the last visit (or last ping as fallback).
-          const points: [number, number][] = userVisits.map((v) => [v.lat, v.lng]);
-          if (!isHistorical && currentLoc) {
-            points.push([Number(currentLoc.lat), Number(currentLoc.lng)]);
-          } else if (isHistorical && userVisits.length === 0 && lastPing) {
-            // No visits, but we have pings — show a single point for context.
-            points.push([lastPing.lat, lastPing.lng]);
-          }
-
-          // Use OSRM road-following route if available, otherwise straight line
-          const routeKey = `visit-${userId}`;
-          const routeCoords = routes.get(routeKey) ?? points;
 
           return (
-            <div key={`route-${userId}`}>
+            <div key={`flow-${userId}`}>
               {routeCoords.length >= 2 && (
-                <Polyline
-                  positions={routeCoords}
-                  pathOptions={{ color: routeLineColor, weight: 3.5, opacity: 0.9 }}
-                />
+                <>
+                  {/* High-contrast casing under the route line */}
+                  <Polyline
+                    positions={routeCoords}
+                    pathOptions={{
+                      color: "#090E1A",
+                      weight: isFocused ? 7 : 5.5,
+                      opacity: 0.6,
+                    }}
+                  />
+                  {/* Colored travel path */}
+                  <Polyline
+                    positions={routeCoords}
+                    pathOptions={{
+                      color: userColor,
+                      weight: isFocused ? 4 : 3,
+                      opacity: isFocused ? 0.95 : 0.85,
+                    }}
+                  />
+                </>
               )}
-              {userVisits.map((v) => (
+
+              {/* Directional flow arrows along the route */}
+              {arrows.map((arrow, idx) => (
                 <Marker
-                  key={v.id}
-                  position={[v.lat, v.lng]}
-                  icon={createVisitIcon(color, v.visit_number)}
-                >
-                  <Popup>
-                    <div className="p-1 space-y-1">
-                      <p className="font-bold text-gray-900">Stop #{v.visit_number}</p>
-                      <p className="font-mono text-xs text-gray-600">
-                        {v.lat.toFixed(5)}, {v.lng.toFixed(5)}
-                      </p>
-                      <p className="text-xs text-gray-500">
-                        Tiba: {formatTimeWIB(v.arrived_at)} WIB
-                      </p>
-                      {v.departed_at && (
-                        <p className="text-xs text-gray-500">
-                          Berangkat: {formatTimeWIB(v.departed_at)} WIB
-                        </p>
-                      )}
-                      <p className="text-xs text-gray-700 font-medium">
-                        Durasi: {formatDuration(v.duration_minutes)}
-                      </p>
-                      <a
-                        href={googleMapsUrl(v.lat, v.lng)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                        Google Maps
-                      </a>
-                    </div>
-                  </Popup>
-                </Marker>
+                  key={`arrow-${userId}-${idx}`}
+                  position={[arrow.lat, arrow.lng]}
+                  icon={createArrowIcon(userColor, arrow.bearing)}
+                  interactive={false}
+                  zIndexOffset={200}
+                />
+              ))}
+
+              {/* Route start marker when route has movement */}
+              {summary.startPoint &&
+                (summary.pathPoints.length >= 2 || summary.stops.length > 0) &&
+                !startTooCloseToFirstStop && (
+                  <StartRouteMarker
+                    lat={summary.startPoint.lat}
+                    lng={summary.startPoint.lng}
+                    time={summary.startPoint.time}
+                    color={userColor}
+                    userName={userObj?.name}
+                  />
+                )}
+
+              {/* Breadcrumb ping dots (shown only when a specific employee is focused) */}
+              {isFocused &&
+                summary.pings.map((p) => {
+                  const nearStop = summary.stops.some(
+                    (s) => computeDistanceMeters(p.lat, p.lng, s.lat, s.lng) < 35
+                  );
+                  const nearEnd =
+                    summary.endPoint &&
+                    computeDistanceMeters(
+                      p.lat,
+                      p.lng,
+                      summary.endPoint.lat,
+                      summary.endPoint.lng
+                    ) < 25;
+                  if (nearStop || nearEnd) return null;
+
+                  return (
+                    <Marker
+                      key={p.id}
+                      position={[p.lat, p.lng]}
+                      icon={createBreadcrumbIcon(userColor)}
+                      zIndexOffset={150}
+                    >
+                      <Popup>
+                        <div className="p-0.5 space-y-1">
+                          <p className="font-bold text-gray-900">
+                            Titik Perjalanan #{p.ping_number}
+                          </p>
+                          <p className="text-xs text-gray-600">
+                            Pukul {formatTimeWIB(p.created_at)} WIB
+                          </p>
+                          <p className="font-mono text-[11px] text-gray-500">
+                            {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
+                          </p>
+                          <a
+                            href={googleMapsUrl(p.lat, p.lng)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Google Maps
+                          </a>
+                        </div>
+                      </Popup>
+                    </Marker>
+                  );
+                })}
+
+              {/* Automatic numbered Stop Pins (Pin 1, Pin 2, Pin 3...) for stops >= 15 minutes */}
+              {summary.stops.map((stop) => (
+                <StopPinMarker
+                  key={stop.id}
+                  stop={stop}
+                  color={userColor}
+                  isFocused={isFocused}
+                />
               ))}
             </div>
           );
@@ -1200,6 +1501,7 @@ export function RadarMap({
                   initials={initials}
                   hasOverdue={hasOverdue}
                   isHighlighted={isHighlighted}
+                  onSelectUser={onSelectUser}
                 />
               );
             })}

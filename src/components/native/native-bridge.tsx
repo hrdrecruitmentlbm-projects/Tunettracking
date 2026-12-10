@@ -1,42 +1,15 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
-import { PushNotifications } from "@capacitor/push-notifications";
+import type { PluginListenerHandle } from "@capacitor/core";
 import { toast } from "sonner";
 import { upsertLocation } from "@/lib/db";
-import { isNativeApp } from "@/lib/native";
+import {
+  getBackgroundGeolocationPlugin,
+  isNativeApp,
+  type BgLocation,
+} from "@/lib/native";
 import type { User } from "@/types";
-
-interface BgLocation {
-  latitude: number;
-  longitude: number;
-  accuracy: number;
-  time: number | null;
-}
-
-interface BgError {
-  code?: string;
-  message?: string;
-}
-
-interface BackgroundGeolocationPlugin {
-  addWatcher(
-    options: {
-      backgroundMessage?: string;
-      backgroundTitle?: string;
-      requestPermissions?: boolean;
-      stale?: boolean;
-      distanceFilter?: number;
-    },
-    callback: (location?: BgLocation, error?: BgError) => void
-  ): Promise<string>;
-  removeWatcher(options: { id: string }): Promise<void>;
-  openSettings(): Promise<void>;
-}
-
-const BackgroundGeolocation =
-  registerPlugin<BackgroundGeolocationPlugin>("BackgroundGeolocation");
 
 interface NativeBridgeProps {
   user: User;
@@ -46,7 +19,7 @@ export function NativeBridge({ user }: NativeBridgeProps) {
   const isFieldRole = user.role === "foc" || user.role === "marketing";
   const watcherIdRef = useRef<string | null>(null);
 
-  // Push Notification (FCM via Capacitor)
+  // Push Notification (FCM via Capacitor) — only imported/executed inside APK
   useEffect(() => {
     if (!isNativeApp()) return;
 
@@ -55,6 +28,11 @@ export function NativeBridge({ user }: NativeBridgeProps) {
 
     const setupPush = async () => {
       try {
+        const { PushNotifications } = await import(
+          "@capacitor/push-notifications"
+        );
+        if (cancelled) return;
+
         await PushNotifications.createChannel({
           id: "default",
           name: "Notifikasi TuTrack",
@@ -148,7 +126,10 @@ export function NativeBridge({ user }: NativeBridgeProps) {
           await PushNotifications.register();
         }
       } catch (err) {
-        console.error("[NativeBridge] Gagal inisialisasi push notification:", err);
+        console.error(
+          "[NativeBridge] Gagal inisialisasi push notification:",
+          err
+        );
       }
     };
 
@@ -228,7 +209,8 @@ export function NativeBridge({ user }: NativeBridgeProps) {
       watcherIdRef.current = null;
       if (id) {
         try {
-          await BackgroundGeolocation.removeWatcher({ id });
+          const plugin = await getBackgroundGeolocationPlugin();
+          await plugin?.removeWatcher({ id });
         } catch {
           // ignore
         }
@@ -246,7 +228,13 @@ export function NativeBridge({ user }: NativeBridgeProps) {
       }
 
       try {
-        const id = await BackgroundGeolocation.addWatcher(
+        const plugin = await getBackgroundGeolocationPlugin();
+        if (!plugin || disposed) {
+          starting = false;
+          return;
+        }
+
+        const id = await plugin.addWatcher(
           {
             backgroundTitle: "TuTrack aktif",
             backgroundMessage: "Lokasi dibagikan ke tim NOC selama jam kerja.",
@@ -270,9 +258,7 @@ export function NativeBridge({ user }: NativeBridgeProps) {
                     action: {
                       label: "Buka",
                       onClick: () => {
-                        void BackgroundGeolocation.openSettings().catch(
-                          () => {}
-                        );
+                        void plugin.openSettings().catch(() => {});
                       },
                     },
                   }
@@ -283,7 +269,10 @@ export function NativeBridge({ user }: NativeBridgeProps) {
 
             if (location) {
               lastLoc = location;
-              if (forceNext || Date.now() - lastSentAt >= getIntervalMs() * 0.9) {
+              if (
+                forceNext ||
+                Date.now() - lastSentAt >= getIntervalMs() * 0.9
+              ) {
                 void send(location);
               }
             }
@@ -293,7 +282,7 @@ export function NativeBridge({ user }: NativeBridgeProps) {
         starting = false;
 
         if (disposed) {
-          void BackgroundGeolocation.removeWatcher({ id }).catch(() => {});
+          void plugin.removeWatcher({ id }).catch(() => {});
           return;
         }
 
@@ -303,7 +292,11 @@ export function NativeBridge({ user }: NativeBridgeProps) {
           clearInterval(timerId);
         }
         timerId = setInterval(() => {
-          if (!disposed && lastLoc && Date.now() - lastSentAt >= getIntervalMs()) {
+          if (
+            !disposed &&
+            lastLoc &&
+            Date.now() - lastSentAt >= getIntervalMs()
+          ) {
             void send(lastLoc);
           }
         }, 30_000);

@@ -16,7 +16,7 @@ CREATE OR REPLACE FUNCTION record_location_update(
   p_source TEXT DEFAULT 'web_app',
   p_accuracy DOUBLE PRECISION DEFAULT NULL,
   p_stay_threshold_meters DOUBLE PRECISION DEFAULT 100,
-  p_min_stay_minutes INTEGER DEFAULT 10
+  p_min_stay_minutes INTEGER DEFAULT 15
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -32,6 +32,8 @@ DECLARE
   v_stay_minutes FLOAT;
   v_new_visit JSONB := NULL;
   v_next_visit_num INT;
+  v_last_visit RECORD;
+  v_last_dist FLOAT;
 BEGIN
   -- Session date: day resets at 06:00 WIB (UTC+7 = 23:00 UTC previous day)
   v_session_date := (v_now AT TIME ZONE 'Asia/Jakarta' - INTERVAL '6 hours')::date;
@@ -55,7 +57,7 @@ BEGIN
   v_arrival_lng := v_existing.lng;
 
   v_distance := 6371000 * 2 * asin(sqrt(
-    power(sin(radians(p_lng - v_arrival_lng) / 2), 2) +
+    power(sin(radians(p_lat - v_arrival_lat) / 2), 2) +
     cos(radians(v_arrival_lat)) * cos(radians(p_lat)) *
     power(sin(radians(p_lng - v_arrival_lng) / 2), 2)
   ));
@@ -73,18 +75,46 @@ BEGIN
   v_stay_minutes := EXTRACT(EPOCH FROM (v_now - v_existing.arrived_at)) / 60;
 
   IF v_stay_minutes >= p_min_stay_minutes THEN
-    -- Save previous stay as a visit
+    -- Save previous stay as a visit (or extend latest visit if still at the same place)
     -- Derive visit session_date from arrived_at (not now), so cross-midnight
     -- stays are attributed to the day the user actually arrived.
     v_visit_session_date := (v_existing.arrived_at AT TIME ZONE 'Asia/Jakarta' - INTERVAL '6 hours')::date;
 
-    SELECT COALESCE(MAX(visit_number), 0) + 1 INTO v_next_visit_num
-    FROM location_visits WHERE user_id = p_user_id AND session_date = v_visit_session_date;
+    SELECT id, visit_number, lat, lng, arrived_at, departed_at
+    INTO v_last_visit
+    FROM location_visits
+    WHERE user_id = p_user_id AND session_date = v_visit_session_date
+    ORDER BY visit_number DESC
+    LIMIT 1;
 
-    INSERT INTO location_visits (user_id, session_date, visit_number, lat, lng, arrived_at, departed_at, duration_minutes, source)
-    VALUES (p_user_id, v_visit_session_date, v_next_visit_num, v_arrival_lat, v_arrival_lng,
-            v_existing.arrived_at, v_now, round(v_stay_minutes)::int, p_source)
-    RETURNING to_jsonb(location_visits.*) INTO v_new_visit;
+    IF FOUND THEN
+      v_last_dist := 6371000 * 2 * asin(sqrt(
+        power(sin(radians(v_arrival_lat - v_last_visit.lat) / 2), 2) +
+        cos(radians(v_last_visit.lat)) * cos(radians(v_arrival_lat)) *
+        power(sin(radians(v_arrival_lng - v_last_visit.lng) / 2), 2)
+      ));
+    END IF;
+
+    IF FOUND AND v_last_dist <= 150 AND (
+      v_last_visit.departed_at IS NULL OR
+      EXTRACT(EPOCH FROM (v_existing.arrived_at - v_last_visit.departed_at)) <= 600
+    ) THEN
+      UPDATE location_visits
+      SET departed_at = v_now,
+          duration_minutes = GREATEST(
+            round(EXTRACT(EPOCH FROM (v_now - v_last_visit.arrived_at)) / 60)::int,
+            round(v_stay_minutes)::int
+          )
+      WHERE id = v_last_visit.id
+      RETURNING to_jsonb(location_visits.*) INTO v_new_visit;
+    ELSE
+      v_next_visit_num := COALESCE(v_last_visit.visit_number, 0) + 1;
+
+      INSERT INTO location_visits (user_id, session_date, visit_number, lat, lng, arrived_at, departed_at, duration_minutes, source)
+      VALUES (p_user_id, v_visit_session_date, v_next_visit_num, v_arrival_lat, v_arrival_lng,
+              v_existing.arrived_at, v_now, round(v_stay_minutes)::int, p_source)
+      RETURNING to_jsonb(location_visits.*) INTO v_new_visit;
+    END IF;
   END IF;
 
   -- 6. Update location to reflect new stay
