@@ -20,7 +20,7 @@ import {
   filterLabel,
 } from "./attendance-status-meta";
 import { fetchAttendancePhotoUrl } from "./attendance-photo";
-import { Grid3x3, ImageIcon, ListTodo, Info } from "lucide-react";
+import { Grid3x3, ImageIcon, ListTodo, Info, Smartphone, Globe } from "lucide-react";
 
 interface AttendanceMatrixGridProps {
   matrix: AttendanceMatrix;
@@ -380,6 +380,39 @@ function CellDetail({
               {cell.status === "alfaPagi"
                 ? COPY.attendance.adminCellHoursUnknown
                 : formatDuration(cell.durationMinutes)}
+            </div>
+          </div>
+          <div>
+            <div className="text-tunet-text-muted">Perangkat</div>
+            <div className="flex items-center gap-1 font-sans">
+              {(() => {
+                const b = cell.berangkatSource;
+                const p = cell.pulangSource;
+                if (!b && !p) {
+                  return (
+                    <span className="text-tunet-text-muted/70">Belum tercatat</span>
+                  );
+                }
+                if (b && p && b !== p) {
+                  return (
+                    <span className="text-tunet-text">
+                      {b === "apk" ? "APK" : "Web"} / {p === "apk" ? "APK" : "Web"}
+                    </span>
+                  );
+                }
+                const src = b ?? p;
+                return src === "apk" ? (
+                  <>
+                    <Smartphone className="h-3 w-3 shrink-0 text-tunet-green" />
+                    <span className="text-tunet-text">Aplikasi (APK)</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="h-3 w-3 shrink-0 text-status-assigned" />
+                    <span className="text-tunet-text">Web</span>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

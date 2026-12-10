@@ -7,10 +7,14 @@ import {
   getAttendanceStats,
 } from "@/lib/db-attendance";
 import { uploadAttendanceToStorage } from "@/lib/storage";
-import { AttendanceType } from "@/types";
+import { AttendanceSource, AttendanceType } from "@/types";
 
 function isAttendanceType(v: unknown): v is AttendanceType {
   return v === "berangkat" || v === "pulang";
+}
+
+function isAttendanceSource(v: unknown): v is AttendanceSource {
+  return v === "apk" || v === "web";
 }
 
 const MAX_PHOTO_SIZE = 5 * 1024 * 1024; // 5MB
@@ -29,12 +33,15 @@ export async function POST(request: NextRequest) {
     }
 
     const contentType = request.headers.get("content-type") || "";
+    const webViewPkg = request.headers.get("x-requested-with");
     let type: AttendanceType;
     let location_lat: number | null = null;
     let location_lng: number | null = null;
     let notes: string | null = null;
     let todos: string[] | undefined;
     let photoFile: File | null = null;
+    let source: AttendanceSource =
+      webViewPkg === "id.tunet.tutrack" ? "apk" : "web";
 
     if (contentType.includes("multipart/form-data")) {
       // FormData path (berangkat with photo)
@@ -49,6 +56,9 @@ export async function POST(request: NextRequest) {
       location_lat = typeof payload.location_lat === "number" ? payload.location_lat : null;
       location_lng = typeof payload.location_lng === "number" ? payload.location_lng : null;
       notes = typeof payload.notes === "string" ? payload.notes : null;
+      if (isAttendanceSource(payload.source)) {
+        source = payload.source;
+      }
       todos = Array.isArray(payload.todos)
         ? payload.todos.filter((t: unknown) => typeof t === "string" && t.trim().length > 0)
         : undefined;
@@ -61,6 +71,9 @@ export async function POST(request: NextRequest) {
       location_lat = typeof body.location_lat === "number" ? body.location_lat : null;
       location_lng = typeof body.location_lng === "number" ? body.location_lng : null;
       notes = typeof body.notes === "string" ? body.notes : null;
+      if (isAttendanceSource(body.source)) {
+        source = body.source;
+      }
       todos = Array.isArray(body.todos)
         ? body.todos.filter((t: unknown) => typeof t === "string" && t.trim().length > 0)
         : undefined;
@@ -125,6 +138,7 @@ export async function POST(request: NextRequest) {
       notes,
       todos,
       photo_file_id: photoFileId,
+      source,
     });
 
     if (!record) {

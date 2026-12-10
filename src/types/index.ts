@@ -117,6 +117,7 @@ export const WIP_LIMITS: Partial<Record<TaskStatus, number>> = {
 };
 
 export type AttendanceType = "berangkat" | "pulang";
+export type AttendanceSource = "apk" | "web";
 
 export interface Attendance {
   id: string;
@@ -128,6 +129,7 @@ export interface Attendance {
   location_lng?: number | null;
   notes?: string | null;
   photo_file_id?: string | null;
+  source?: AttendanceSource | null;
   created_at: string;
 }
 

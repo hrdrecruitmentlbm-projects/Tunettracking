@@ -1,4 +1,4 @@
-import { AttendanceWithUser, AttendanceTodo, UserRole } from "@/types";
+import { AttendanceSource, AttendanceWithUser, AttendanceTodo, UserRole } from "@/types";
 
 /**
  * Attendance matrix logic for the admin Rekap Absensi page.
@@ -59,6 +59,10 @@ export interface MatrixCell {
   berangkat: string | null;
   /** ISO timestamp of the Pulang punch, if any. */
   pulang: string | null;
+  /** Client platform used for Berangkat punch, if recorded. */
+  berangkatSource: AttendanceSource | null;
+  /** Client platform used for Pulang punch, if recorded. */
+  pulangSource: AttendanceSource | null;
   /** Minutes between punches. Null when either punch is missing or anomalous. */
   durationMinutes: number | null;
   photo_file_id: string | null;
@@ -310,6 +314,14 @@ export function buildMatrix(
         status: classified.status,
         berangkat: raw.berangkat?.timestamp ?? null,
         pulang: raw.pulang?.timestamp ?? null,
+        berangkatSource:
+          raw.berangkat?.source === "apk" || raw.berangkat?.source === "web"
+            ? raw.berangkat.source
+            : null,
+        pulangSource:
+          raw.pulang?.source === "apk" || raw.pulang?.source === "web"
+            ? raw.pulang.source
+            : null,
         durationMinutes: classified.durationMinutes,
         photo_file_id: raw.berangkat?.photo_file_id ?? null,
         todos: raw.berangkat?.todos ?? [],

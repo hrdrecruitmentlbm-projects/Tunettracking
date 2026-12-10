@@ -2,6 +2,7 @@ import { supabaseAdmin } from "./supabase-admin";
 import {
   Attendance,
   AttendanceReminderSettings,
+  AttendanceSource,
   AttendanceStats,
   AttendanceTodo,
   AttendanceType,
@@ -18,6 +19,7 @@ export interface RecordAttendanceInput {
   notes?: string | null;
   todos?: string[];
   photo_file_id?: string | null;
+  source?: AttendanceSource | null;
 }
 
 /**
@@ -40,19 +42,38 @@ export async function recordAttendance(
 
   console.log("[attendance] Inserting record:", { user_id: input.user_id, type: input.type, photo_file_id: input.photo_file_id });
 
-  const { data, error } = await supabaseAdmin
+  const basePayload = {
+    user_id: input.user_id,
+    type: input.type,
+    attendance_date: attendanceDate,
+    location_lat: input.location_lat ?? null,
+    location_lng: input.location_lng ?? null,
+    notes: input.notes ?? null,
+    photo_file_id: input.photo_file_id ?? null,
+  };
+
+  let { data, error } = await supabaseAdmin
     .from("attendance")
     .insert({
-      user_id: input.user_id,
-      type: input.type,
-      attendance_date: attendanceDate,
-      location_lat: input.location_lat ?? null,
-      location_lng: input.location_lng ?? null,
-      notes: input.notes ?? null,
-      photo_file_id: input.photo_file_id ?? null,
+      ...basePayload,
+      source: input.source ?? null,
     })
     .select()
     .single();
+
+  if (
+    error &&
+    (error.code === "42703" ||
+      error.code === "PGRST204" ||
+      (error.message || "").toLowerCase().includes("source"))
+  ) {
+    // Graceful fallback if the optional `source` column has not been migrated in Supabase yet
+    ({ data, error } = await supabaseAdmin
+      .from("attendance")
+      .insert(basePayload)
+      .select()
+      .single());
+  }
 
   if (error) {
     // Unique violation = already clocked in/out today

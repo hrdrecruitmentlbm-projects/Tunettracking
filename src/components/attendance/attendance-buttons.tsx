@@ -5,6 +5,7 @@ import { Attendance, AttendanceType } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatTimeWIB } from "@/lib/time";
 import { upsertLocation } from "@/lib/db";
+import { isNativeApp } from "@/lib/native";
 import { COPY } from "@/lib/copy";
 import {
   AttendancePermissionState,
@@ -67,7 +68,12 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
       const res = await fetch("/api/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "pulang", location_lat: lat, location_lng: lng }),
+        body: JSON.stringify({
+          type: "pulang",
+          location_lat: lat,
+          location_lng: lng,
+          source: isNativeApp() ? "apk" : "web",
+        }),
       });
 
       if (!res.ok) {

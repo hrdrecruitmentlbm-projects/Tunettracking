@@ -14,6 +14,7 @@ import { TodoList } from "@/components/attendance/todo-list";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { COPY } from "@/lib/copy";
 import { upsertLocation } from "@/lib/db";
+import { isNativeApp } from "@/lib/native";
 import { Attendance, AttendanceReminderSettings, AttendanceStats, AttendanceTodo, GroupedDay } from "@/types";
 import { AlarmClock, Clock } from "lucide-react";
 import { toast } from "sonner";
@@ -151,7 +152,13 @@ export default function AttendancePage() {
       formData.append("photo", photo!);
       formData.append(
         "payload",
-        JSON.stringify({ type: "berangkat", location_lat: lat, location_lng: lng, todos })
+        JSON.stringify({
+          type: "berangkat",
+          location_lat: lat,
+          location_lng: lng,
+          todos,
+          source: isNativeApp() ? "apk" : "web",
+        })
       );
 
       const res = await fetch("/api/attendance", {

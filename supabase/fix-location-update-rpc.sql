@@ -33,6 +33,7 @@ DECLARE
   v_new_visit JSONB := NULL;
   v_next_visit_num INT;
   v_last_visit RECORD;
+  v_has_last_visit BOOLEAN := FALSE;
   v_last_dist FLOAT;
 BEGIN
   -- Session date: day resets at 06:00 WIB (UTC+7 = 23:00 UTC previous day)
@@ -72,13 +73,13 @@ BEGIN
   END IF;
 
   -- 5. Moved >= threshold — check if previous stay qualifies as a visit
-  v_stay_minutes := EXTRACT(EPOCH FROM (v_now - v_existing.arrived_at)) / 60;
+  v_stay_minutes := EXTRACT(EPOCH FROM (v_now - COALESCE(v_existing.arrived_at, v_existing.updated_at, v_now))) / 60;
 
   IF v_stay_minutes >= p_min_stay_minutes THEN
     -- Save previous stay as a visit (or extend latest visit if still at the same place)
     -- Derive visit session_date from arrived_at (not now), so cross-midnight
     -- stays are attributed to the day the user actually arrived.
-    v_visit_session_date := (v_existing.arrived_at AT TIME ZONE 'Asia/Jakarta' - INTERVAL '6 hours')::date;
+    v_visit_session_date := (COALESCE(v_existing.arrived_at, v_existing.updated_at, v_now) AT TIME ZONE 'Asia/Jakarta' - INTERVAL '6 hours')::date;
 
     SELECT id, visit_number, lat, lng, arrived_at, departed_at
     INTO v_last_visit
@@ -88,6 +89,7 @@ BEGIN
     LIMIT 1;
 
     IF FOUND THEN
+      v_has_last_visit := TRUE;
       v_last_dist := 6371000 * 2 * asin(sqrt(
         power(sin(radians(v_arrival_lat - v_last_visit.lat) / 2), 2) +
         cos(radians(v_last_visit.lat)) * cos(radians(v_arrival_lat)) *
@@ -95,9 +97,9 @@ BEGIN
       ));
     END IF;
 
-    IF FOUND AND v_last_dist <= 150 AND (
+    IF v_has_last_visit AND v_last_dist <= 150 AND (
       v_last_visit.departed_at IS NULL OR
-      EXTRACT(EPOCH FROM (v_existing.arrived_at - v_last_visit.departed_at)) <= 600
+      EXTRACT(EPOCH FROM (COALESCE(v_existing.arrived_at, v_now) - v_last_visit.departed_at)) <= 600
     ) THEN
       UPDATE location_visits
       SET departed_at = v_now,
@@ -108,11 +110,15 @@ BEGIN
       WHERE id = v_last_visit.id
       RETURNING to_jsonb(location_visits.*) INTO v_new_visit;
     ELSE
-      v_next_visit_num := COALESCE(v_last_visit.visit_number, 0) + 1;
+      IF v_has_last_visit THEN
+        v_next_visit_num := v_last_visit.visit_number + 1;
+      ELSE
+        v_next_visit_num := 1;
+      END IF;
 
       INSERT INTO location_visits (user_id, session_date, visit_number, lat, lng, arrived_at, departed_at, duration_minutes, source)
       VALUES (p_user_id, v_visit_session_date, v_next_visit_num, v_arrival_lat, v_arrival_lng,
-              v_existing.arrived_at, v_now, round(v_stay_minutes)::int, p_source)
+              COALESCE(v_existing.arrived_at, v_now), v_now, round(v_stay_minutes)::int, p_source)
       RETURNING to_jsonb(location_visits.*) INTO v_new_visit;
     END IF;
   END IF;
@@ -131,6 +137,16 @@ BEGIN
 END;
 $$;
 
+-- Pastikan kolom arrived_at & session_date tersedia di locations
+ALTER TABLE locations ADD COLUMN IF NOT EXISTS arrived_at TIMESTAMPTZ DEFAULT now();
+ALTER TABLE locations ADD COLUMN IF NOT EXISTS session_date DATE;
+
 -- Re-grant permissions
-GRANT EXECUTE ON FUNCTION record_location_update TO anon;
-GRANT EXECUTE ON FUNCTION record_location_update TO authenticated;
+GRANT EXECUTE ON FUNCTION record_location_update(UUID, DOUBLE PRECISION, DOUBLE PRECISION, TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER) TO anon;
+GRANT EXECUTE ON FUNCTION record_location_update(UUID, DOUBLE PRECISION, DOUBLE PRECISION, TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER) TO authenticated;
+
+-- Aktifkan realtime untuk location_visits agar Pin 1, 2, dst langsung muncul
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE location_visits;
+EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL;
+END $$;

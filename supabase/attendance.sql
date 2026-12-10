@@ -15,6 +15,7 @@ create table if not exists public.attendance (
   location_lat double precision,
   location_lng double precision,
   notes text,
+  source text check (source in ('apk', 'web')),
   created_at timestamptz not null default now()
 );
 

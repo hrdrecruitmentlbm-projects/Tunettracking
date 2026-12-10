@@ -19,10 +19,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
-import { AttendanceWithUser, AttendanceTodo, ROLE_LABELS, UserRole, USER_ROLES } from "@/types";
+import { AttendanceSource, AttendanceWithUser, AttendanceTodo, ROLE_LABELS, UserRole, USER_ROLES } from "@/types";
 import { formatAttendanceDate, formatTimeWIB, formatDuration } from "@/lib/time";
 import { COPY } from "@/lib/copy";
-import { Search, CalendarOff, Check, AlertTriangle, X, ChevronDown, ChevronRight, ListTodo, ImageIcon } from "lucide-react";
+import { Search, CalendarOff, Check, AlertTriangle, X, ChevronDown, ChevronRight, ListTodo, ImageIcon, Smartphone, Globe } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fetchAttendancePhotoUrl as fetchAttendancePhotoUrlShared } from "./attendance-photo";
 
@@ -42,6 +42,8 @@ interface GroupedRow {
   date: string;
   berangkat: string | null;
   pulang: string | null;
+  berangkatSource: AttendanceSource | null;
+  pulangSource: AttendanceSource | null;
   durationMinutes: number | null;
   status: "complete" | "incomplete" | "anomali";
   todos: AttendanceTodo[];
@@ -61,6 +63,8 @@ function groupAdminRows(rows: AttendanceWithUser[]): GroupedRow[] {
         date: r.attendance_date,
         berangkat: null,
         pulang: null,
+        berangkatSource: null,
+        pulangSource: null,
         durationMinutes: null,
         status: "incomplete",
         todos: [],
@@ -68,6 +72,9 @@ function groupAdminRows(rows: AttendanceWithUser[]): GroupedRow[] {
       };
     if (r.type === "berangkat") {
       existing.berangkat = r.timestamp;
+      if (r.source === "apk" || r.source === "web") {
+        existing.berangkatSource = r.source;
+      }
       if (r.todos && r.todos.length > 0) {
         existing.todos = r.todos;
       }
@@ -76,6 +83,9 @@ function groupAdminRows(rows: AttendanceWithUser[]): GroupedRow[] {
       }
     } else {
       existing.pulang = r.timestamp;
+      if (r.source === "apk" || r.source === "web") {
+        existing.pulangSource = r.source;
+      }
     }
 
     if (existing.berangkat && existing.pulang) {
@@ -280,7 +290,8 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
               const isExpanded = expandedRows.has(rowKey);
               const hasTodos = r.todos.length > 0;
               const hasPhoto = !!r.photo_file_id;
-              const isExpandable = hasTodos || hasPhoto;
+              const hasSource = !!r.berangkatSource || !!r.pulangSource;
+              const isExpandable = hasTodos || hasPhoto || hasSource;
 
               return (
                 <>
@@ -361,7 +372,7 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
                       </span>
                     </TableCell>
                   </TableRow>
-                  {isExpanded && (hasTodos || hasPhoto) && (
+                  {isExpanded && (hasTodos || hasPhoto || hasSource) && (
                     <TableRow key={`${rowKey}-todos`} className="border-tunet-border bg-tunet-bg/30">
                       <TableCell colSpan={8} className="px-6 py-3">
                         <div className="flex flex-wrap items-start gap-6">
@@ -410,6 +421,49 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
                               </div>
                             </div>
                           )}
+                          <div>
+                            <p className="text-xs font-medium text-tunet-text-muted mb-1">
+                              Perangkat Absen:
+                            </p>
+                            {hasSource ? (
+                              <div className="flex flex-wrap items-center gap-4 text-xs">
+                                {r.berangkatSource && (
+                                  <span className="inline-flex items-center gap-1.5 text-tunet-text-muted">
+                                    {r.berangkatSource === "apk" ? (
+                                      <Smartphone className="h-3.5 w-3.5 text-tunet-green" />
+                                    ) : (
+                                      <Globe className="h-3.5 w-3.5 text-status-assigned" />
+                                    )}
+                                    <span>
+                                      Berangkat:{" "}
+                                      <strong className="font-medium text-tunet-text">
+                                        {r.berangkatSource === "apk" ? "Aplikasi (APK)" : "Web"}
+                                      </strong>
+                                    </span>
+                                  </span>
+                                )}
+                                {r.pulangSource && (
+                                  <span className="inline-flex items-center gap-1.5 text-tunet-text-muted">
+                                    {r.pulangSource === "apk" ? (
+                                      <Smartphone className="h-3.5 w-3.5 text-tunet-green" />
+                                    ) : (
+                                      <Globe className="h-3.5 w-3.5 text-status-assigned" />
+                                    )}
+                                    <span>
+                                      Pulang:{" "}
+                                      <strong className="font-medium text-tunet-text">
+                                        {r.pulangSource === "apk" ? "Aplikasi (APK)" : "Web"}
+                                      </strong>
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-tunet-text-muted/70">
+                                Belum tercatat (absen sebelum update)
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </TableCell>
                     </TableRow>

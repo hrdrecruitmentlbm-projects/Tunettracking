@@ -362,6 +362,7 @@ function createInitialStore(): MockStore {
         location_lng: 107.6195,
         notes: null,
         photo_file_id: null,
+        source: "apk",
         created_at: now,
       },
     ],
