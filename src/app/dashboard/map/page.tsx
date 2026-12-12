@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   UserRound,
   Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -48,6 +49,7 @@ import {
   formatDuration,
   formatTimeWIB,
   getRelativeTime,
+  isLocationFresh,
 } from "@/lib/time";
 import { googleMapsUrl, useReverseGeocode } from "@/lib/geocode";
 import { COPY } from "@/lib/copy";
@@ -254,8 +256,12 @@ export default function MapPage() {
     (task) => task.deadline && new Date(task.deadline) < new Date()
   ).length;
 
-  const activeLocationCount = locations.filter((location) =>
+  const visibleLocationList = locations.filter((location) =>
     showRoles.includes(location.user?.role as VisibleRole)
+  );
+  const activeLocationCount = visibleLocationList.length;
+  const freshLocationCount = visibleLocationList.filter((location) =>
+    isLocationFresh(location.updated_at, 20)
   ).length;
 
   const toggleRole = (role: VisibleRole) => {
@@ -379,7 +385,7 @@ export default function MapPage() {
               </span>
               <span className="hidden sm:inline">Radar</span>
               <span className="font-mono text-[11px] text-tunet-signal">
-                {activeLocationCount}
+                {freshLocationCount}/{activeLocationCount}
               </span>
             </span>
             <button
@@ -416,7 +422,7 @@ export default function MapPage() {
                 </p>
               </div>
               <p className="hidden text-[10px] text-map-panel-text-muted sm:block">
-                {activeLocationCount} posisi terhubung
+                {freshLocationCount} aktif · {activeLocationCount} di peta
               </p>
             </div>
             <button
@@ -1115,6 +1121,7 @@ function RosterPanel({
                 (task) => task.status === "in_progress"
               );
               const selected = focusUserId === user.id;
+              const isFresh = location ? isLocationFresh(location.updated_at, 20) : false;
 
               return (
                 <button
@@ -1143,7 +1150,12 @@ function RosterPanel({
                   >
                     {user.name.charAt(0)}
                     {location && (
-                      <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-tunet-surface bg-tunet-green" />
+                      <span
+                        className={cn(
+                          "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-tunet-surface",
+                          isFresh ? "bg-tunet-green" : "bg-status-progress"
+                        )}
+                      />
                     )}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -1157,10 +1169,19 @@ function RosterPanel({
                     </span>
                     <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-tunet-text-muted">
                       {location ? (
-                        <>
-                          <Wifi className="h-3 w-3 text-tunet-green" />
-                          {getRelativeTime(location.updated_at)}
-                        </>
+                        isFresh ? (
+                          <>
+                            <Wifi className="h-3 w-3 text-tunet-green" />
+                            <span>GPS aktif · {getRelativeTime(location.updated_at)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <WifiOff className="h-3 w-3 text-status-progress" />
+                            <span className="text-status-progress">
+                              Tidak update · {getRelativeTime(location.updated_at)}
+                            </span>
+                          </>
+                        )
                       ) : (
                         <>
                           <MapPin className="h-3 w-3" />

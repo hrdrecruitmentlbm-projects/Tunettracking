@@ -20,6 +20,8 @@ CREATE OR REPLACE FUNCTION record_location_update(
 )
 RETURNS JSONB
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
   v_existing RECORD;
@@ -137,9 +139,10 @@ BEGIN
 END;
 $$;
 
--- Pastikan kolom arrived_at & session_date tersedia di locations
+-- Pastikan kolom arrived_at & session_date tersedia di locations & RLS nonaktif (custom PIN auth)
 ALTER TABLE locations ADD COLUMN IF NOT EXISTS arrived_at TIMESTAMPTZ DEFAULT now();
 ALTER TABLE locations ADD COLUMN IF NOT EXISTS session_date DATE;
+ALTER TABLE locations DISABLE ROW LEVEL SECURITY;
 
 -- Re-grant permissions
 GRANT EXECUTE ON FUNCTION record_location_update(UUID, DOUBLE PRECISION, DOUBLE PRECISION, TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER) TO anon;

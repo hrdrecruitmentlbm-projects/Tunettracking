@@ -15,9 +15,16 @@ interface NativeBridgeProps {
   user: User;
 }
 
+function clampIntervalMinutes(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 2;
+  return Math.min(60, Math.max(1, Math.round(num)));
+}
+
 export function NativeBridge({ user }: NativeBridgeProps) {
   const isFieldRole = user.role === "foc" || user.role === "marketing";
   const watcherIdRef = useRef<string | null>(null);
+  const pushReadyPromiseRef = useRef<Promise<void>>(Promise.resolve());
 
   // Push Notification (FCM via Capacitor) — only imported/executed inside APK
   useEffect(() => {
@@ -25,6 +32,17 @@ export function NativeBridge({ user }: NativeBridgeProps) {
 
     let cancelled = false;
     const handles: PluginListenerHandle[] = [];
+    let resolvePushReady: (() => void) | null = null;
+    pushReadyPromiseRef.current = new Promise<void>((resolve) => {
+      resolvePushReady = resolve;
+    });
+    const finishPushGate = () => {
+      if (resolvePushReady) {
+        const fn = resolvePushReady;
+        resolvePushReady = null;
+        fn();
+      }
+    };
 
     const setupPush = async () => {
       try {
@@ -130,6 +148,8 @@ export function NativeBridge({ user }: NativeBridgeProps) {
           "[NativeBridge] Gagal inisialisasi push notification:",
           err
         );
+      } finally {
+        finishPushGate();
       }
     };
 
@@ -137,37 +157,76 @@ export function NativeBridge({ user }: NativeBridgeProps) {
 
     return () => {
       cancelled = true;
+      finishPushGate();
       for (const handle of handles) {
         void handle.remove().catch(() => {});
       }
     };
   }, [user.id]);
 
-  // GPS Latar Belakang Android (Capacitor BackgroundGeolocation)
+  // GPS Lapangan Android (BackgroundGeolocation + fallback WebView GPS aktif)
   useEffect(() => {
     if (!isNativeApp() || !isFieldRole) return;
 
     let disposed = false;
     let starting = false;
     let lastLoc: BgLocation | null = null;
+    let lastLocReceivedAt = 0;
     let lastSentAt = 0;
     let forceNext = false;
+    let inFlightSend = false;
+    let fallbackInFlight = false;
+    let retryAttempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let timerId: ReturnType<typeof setInterval> | null = null;
 
     const getIntervalMs = (): number => {
       try {
         const raw = localStorage.getItem("tutrack-location-interval-minutes");
-        const num = Number(raw);
-        const mins =
-          Number.isFinite(num) && num >= 1 && num <= 60 ? Math.round(num) : 2;
-        return mins * 60000;
+        return clampIntervalMinutes(raw) * 60_000;
       } catch {
-        return 2 * 60000;
+        return 2 * 60_000;
+      }
+    };
+
+    const syncIntervalSettings = async () => {
+      try {
+        const res = await fetch("/api/location/settings", {
+          cache: "no-store",
+        });
+        if (!res.ok || disposed) return;
+        const json = (await res.json()) as {
+          settings?: { interval_minutes?: number };
+        };
+        const mins = json.settings?.interval_minutes;
+        if (typeof mins === "number" && mins >= 1 && mins <= 60) {
+          localStorage.setItem(
+            "tutrack-location-interval-minutes",
+            String(clampIntervalMinutes(mins))
+          );
+        }
+      } catch {
+        // Keep cached or default interval
+      }
+    };
+
+    const onSettingsUpdated = (event: Event) => {
+      const custom = event as CustomEvent<{ interval_minutes?: number }>;
+      if (typeof custom.detail?.interval_minutes === "number") {
+        try {
+          localStorage.setItem(
+            "tutrack-location-interval-minutes",
+            String(clampIntervalMinutes(custom.detail.interval_minutes))
+          );
+        } catch {
+          // ignore
+        }
       }
     };
 
     const send = async (loc: BgLocation) => {
-      lastSentAt = Date.now();
+      if (inFlightSend || disposed) return;
+      inFlightSend = true;
       forceNext = false;
       try {
         const result = await upsertLocation(
@@ -178,9 +237,11 @@ export function NativeBridge({ user }: NativeBridgeProps) {
           "web_app"
         );
         if (result.ok) {
+          lastSentAt = Date.now();
           try {
             localStorage.setItem("tutrack-location-enabled", "true");
             localStorage.setItem("tutrack-gps-prompt-seen", "true");
+            sessionStorage.removeItem("tutrack-location-paused");
           } catch {
             // ignore storage errors
           }
@@ -197,10 +258,77 @@ export function NativeBridge({ user }: NativeBridgeProps) {
         }
       } catch (err) {
         console.error("[NativeBridge] Gagal mengirim lokasi:", err);
+      } finally {
+        inFlightSend = false;
       }
     };
 
+    const requestForegroundFix = (forceSend: boolean = false) => {
+      if (disposed || fallbackInFlight) return;
+      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+        return;
+      }
+      try {
+        if (sessionStorage.getItem("tutrack-location-paused") === "true") {
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      fallbackInFlight = true;
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          fallbackInFlight = false;
+          if (disposed) return;
+          const loc: BgLocation = {
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            time: position.timestamp,
+          };
+          lastLoc = loc;
+          lastLocReceivedAt = Date.now();
+          if (
+            forceSend ||
+            forceNext ||
+            Date.now() - lastSentAt >= getIntervalMs() * 0.85
+          ) {
+            void send(loc);
+          }
+        },
+        () => {
+          fallbackInFlight = false;
+        },
+        { enableHighAccuracy: true, timeout: 10_000, maximumAge: 20_000 }
+      );
+    };
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const scheduleRetry = () => {
+      if (disposed || retryTimer !== null) return;
+      try {
+        if (sessionStorage.getItem("tutrack-location-paused") === "true") {
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      const delayMs = Math.min(30_000, 2000 * Math.pow(2, retryAttempt));
+      retryAttempt = Math.min(retryAttempt + 1, 4);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void start();
+      }, delayMs);
+    };
+
     const stop = async () => {
+      clearRetry();
       if (timerId !== null) {
         clearInterval(timerId);
         timerId = null;
@@ -217,9 +345,39 @@ export function NativeBridge({ user }: NativeBridgeProps) {
       }
     };
 
+    const ensureTimerRunning = () => {
+      if (timerId !== null) return;
+      timerId = setInterval(() => {
+        if (disposed) return;
+        try {
+          if (sessionStorage.getItem("tutrack-location-paused") === "true") {
+            return;
+          }
+        } catch {
+          // ignore
+        }
+
+        // Retry native background watcher if it failed to bind earlier
+        if (watcherIdRef.current === null && !starting) {
+          void start();
+        }
+
+        const intervalMs = getIntervalMs();
+        if (Date.now() - lastSentAt < intervalMs * 0.9) return;
+
+        // Only reuse cached lastLoc if it arrived recently; otherwise pull a fresh GPS fix
+        if (lastLoc && Date.now() - lastLocReceivedAt <= Math.min(intervalMs, 60_000)) {
+          void send(lastLoc);
+        } else {
+          requestForegroundFix(true);
+        }
+      }, 30_000);
+    };
+
     const start = async () => {
       if (disposed || starting || watcherIdRef.current !== null) return;
       starting = true;
+      clearRetry();
 
       try {
         sessionStorage.removeItem("tutrack-location-paused");
@@ -227,10 +385,24 @@ export function NativeBridge({ user }: NativeBridgeProps) {
         // ignore
       }
 
+      // Ensure polling loop is running even before native plugin finishes binding
+      ensureTimerRunning();
+
+      // Wait briefly for Push permission prompt so Android never drops concurrent permission dialogs
+      await Promise.race([
+        pushReadyPromiseRef.current,
+        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+      ]);
+      if (disposed) {
+        starting = false;
+        return;
+      }
+
       try {
         const plugin = await getBackgroundGeolocationPlugin();
         if (!plugin || disposed) {
           starting = false;
+          requestForegroundFix(true);
           return;
         }
 
@@ -239,8 +411,8 @@ export function NativeBridge({ user }: NativeBridgeProps) {
             backgroundTitle: "TuTrack aktif",
             backgroundMessage: "Lokasi dibagikan ke tim NOC selama jam kerja.",
             requestPermissions: true,
-            stale: false,
-            distanceFilter: 20,
+            stale: true,
+            distanceFilter: 15,
           },
           (location, error) => {
             if (disposed) return;
@@ -263,15 +435,21 @@ export function NativeBridge({ user }: NativeBridgeProps) {
                     },
                   }
                 );
+              } else {
+                // Transient native service error -> drop dead watcher id so retry/fallback takes over
+                watcherIdRef.current = null;
+                scheduleRetry();
               }
               return;
             }
 
             if (location) {
               lastLoc = location;
+              lastLocReceivedAt = Date.now();
               if (
                 forceNext ||
-                Date.now() - lastSentAt >= getIntervalMs() * 0.9
+                lastSentAt === 0 ||
+                Date.now() - lastSentAt >= getIntervalMs() * 0.85
               ) {
                 void send(location);
               }
@@ -280,6 +458,7 @@ export function NativeBridge({ user }: NativeBridgeProps) {
         );
 
         starting = false;
+        retryAttempt = 0;
 
         if (disposed) {
           void plugin.removeWatcher({ id }).catch(() => {});
@@ -288,21 +467,37 @@ export function NativeBridge({ user }: NativeBridgeProps) {
 
         watcherIdRef.current = id;
 
-        if (timerId !== null) {
-          clearInterval(timerId);
-        }
-        timerId = setInterval(() => {
-          if (
-            !disposed &&
-            lastLoc &&
-            Date.now() - lastSentAt >= getIntervalMs()
-          ) {
-            void send(lastLoc);
+        // If native watcher hasn't delivered a fix within 2.5s, pull a fresh foreground fix right away
+        setTimeout(() => {
+          if (!disposed && lastSentAt === 0) {
+            requestForegroundFix(true);
           }
-        }, 30_000);
+        }, 2500);
       } catch (err) {
         starting = false;
         console.error("[NativeBridge] Gagal memulai pelacakan GPS:", err);
+        requestForegroundFix(true);
+        scheduleRetry();
+      }
+    };
+
+    const onWake = () => {
+      if (disposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      try {
+        if (sessionStorage.getItem("tutrack-location-paused") === "true") {
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      if (watcherIdRef.current === null && !starting) {
+        void start();
+      }
+      if (Date.now() - lastSentAt >= Math.min(getIntervalMs() * 0.85, 60_000)) {
+        requestForegroundFix(true);
       }
     };
 
@@ -325,21 +520,46 @@ export function NativeBridge({ user }: NativeBridgeProps) {
           })
         );
       } else if (action === "start") {
-        void start();
+        try {
+          sessionStorage.removeItem("tutrack-location-paused");
+        } catch {
+          // ignore
+        }
+        if (watcherIdRef.current === null) {
+          void start();
+        } else {
+          requestForegroundFix(true);
+        }
       } else if (action === "ping") {
         forceNext = true;
-        if (lastLoc) {
+        if (lastLoc && Date.now() - lastLocReceivedAt <= 30_000) {
           void send(lastLoc);
+        } else {
+          requestForegroundFix(true);
         }
       }
     };
 
+    void syncIntervalSettings();
+    window.addEventListener("tutrack-location-settings-updated", onSettingsUpdated);
     window.addEventListener("tutrack-location-control", onControl);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("online", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    document.addEventListener("resume", onWake);
     void start();
 
     return () => {
       disposed = true;
+      window.removeEventListener(
+        "tutrack-location-settings-updated",
+        onSettingsUpdated
+      );
       window.removeEventListener("tutrack-location-control", onControl);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("online", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+      document.removeEventListener("resume", onWake);
       void stop();
     };
   }, [user.id, isFieldRole]);

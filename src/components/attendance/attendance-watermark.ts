@@ -403,8 +403,11 @@ export async function captureVideoWithWatermark(
   video: HTMLVideoElement,
   options: WatermarkOptions
 ): Promise<{ preview: string; file: File }> {
-  const srcW = video.videoWidth || 720;
-  const srcH = video.videoHeight || 960;
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error("Frame kamera belum siap");
+  }
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
   const targetW = Math.max(720, Math.min(1024, srcW));
   const targetH = Math.round((srcH / srcW) * targetW);
 
@@ -426,25 +429,73 @@ export async function captureVideoWithWatermark(
   return applyWatermarkToCanvas(canvas, options);
 }
 
+function loadFileViaImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Gagal memuat file foto"));
+    };
+    img.src = url;
+  });
+}
+
 export async function processFileWithWatermark(
   file: File,
   options: WatermarkOptions
 ): Promise<{ preview: string; file: File }> {
-  const bitmap = await createImageBitmap(file, {
-    resizeWidth: 960,
-    resizeQuality: "medium",
-    imageOrientation: "from-image",
-  });
+  let bitmap: ImageBitmap | null = null;
+  let imgEl: HTMLImageElement | null = null;
 
-  const targetW = Math.max(720, bitmap.width);
-  const targetH = Math.round((bitmap.height / bitmap.width) * targetW);
+  if (typeof createImageBitmap === "function") {
+    try {
+      bitmap = await createImageBitmap(file, {
+        resizeWidth: 960,
+        resizeQuality: "medium",
+        imageOrientation: "from-image",
+      });
+    } catch {
+      try {
+        bitmap = await createImageBitmap(file);
+      } catch {
+        bitmap = null;
+      }
+    }
+  }
+
+  if (bitmap) {
+    try {
+      const clampedW = Math.min(960, Math.max(720, bitmap.width));
+      const targetW = clampedW;
+      const targetH = Math.round((bitmap.height / bitmap.width) * targetW);
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      return await applyWatermarkToCanvas(canvas, options);
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  imgEl = await loadFileViaImageElement(file);
+  const srcW = imgEl.naturalWidth || imgEl.width || 720;
+  const srcH = imgEl.naturalHeight || imgEl.height || 960;
+  const targetW = Math.min(960, Math.max(720, srcW));
+  const targetH = Math.round((srcH / srcW) * targetW);
 
   const canvas = document.createElement("canvas");
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-  bitmap.close();
+  ctx.drawImage(imgEl, 0, 0, targetW, targetH);
 
   return applyWatermarkToCanvas(canvas, options);
 }

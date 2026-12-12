@@ -13,7 +13,7 @@ import {
   UserRouteSummary,
 } from "@/lib/route-stops";
 import { supabase } from "@/lib/supabase";
-import { getRelativeTime } from "@/lib/time";
+import { getRelativeTime, isLocationFresh } from "@/lib/time";
 import { googleMapsUrl, useReverseGeocode } from "@/lib/geocode";
 import { useIncrementalLocations } from "@/hooks/use-incremental-locations";
 import { Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, MapPinOff, Moon, Navigation, Route as RouteIcon, Satellite } from "lucide-react";
@@ -93,24 +93,32 @@ function createCustomIcon(
   initials: string,
   pulsing: boolean = false,
   highlighted: boolean = false,
-  label?: string
+  label?: string,
+  isFresh?: boolean
 ) {
   const safeInitials = escapeHtml(initials);
   const safeLabel = label ? escapeHtml(label) : "";
   const size = highlighted ? 48 : 40;
   const height = highlighted ? 56 : 48;
+  const staleStyle = isFresh === false ? "opacity: 0.78; filter: saturate(0.75);" : "";
+  const statusDotHtml =
+    typeof isFresh === "boolean"
+      ? `<span style="width: 7px; height: 7px; border-radius: 50%; background: ${
+          isFresh ? "#18C98B" : "#F59E0B"
+        }; display: inline-block; flex-shrink: 0;"></span>`
+      : "";
 
   return L.divIcon({
     className: "custom-marker",
     html: `
-      <div style="position: relative; display: flex; flex-direction: column; align-items: center;">
+      <div style="position: relative; display: flex; flex-direction: column; align-items: center; ${staleStyle}">
         ${pulsing ? '<span class="radar-pulse"></span><span class="radar-pulse radar-pulse-delayed"></span>' : ""}
         <div style="
           width: ${size}px;
           height: ${size}px;
           border-radius: 50%;
           background: ${color};
-          border: 2.5px solid rgba(255, 255, 255, 0.95);
+          border: 2.5px solid ${isFresh === false ? "rgba(248, 250, 252, 0.7)" : "rgba(255, 255, 255, 0.95)"};
           display: flex;
           align-items: center;
           justify-content: center;
@@ -136,9 +144,18 @@ function createCustomIcon(
                 left: 50%;
                 transform: translateX(-50%);
                 white-space: nowrap;
-                background: rgba(15, 23, 42, 0.9);
-                color: #f8fafc;
-                border: 1px solid ${highlighted ? "rgba(16, 185, 129, 0.7)" : "rgba(255, 255, 255, 0.16)"};
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                background: rgba(15, 23, 42, 0.92);
+                color: ${isFresh === false ? "#cbd5e1" : "#f8fafc"};
+                border: 1px solid ${
+                  highlighted
+                    ? "rgba(16, 185, 129, 0.7)"
+                    : isFresh === false
+                    ? "rgba(245, 158, 11, 0.45)"
+                    : "rgba(255, 255, 255, 0.16)"
+                };
                 border-radius: 9999px;
                 padding: 2px 8px;
                 font-size: 11px;
@@ -146,7 +163,7 @@ function createCustomIcon(
                 line-height: 1.25;
                 box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
                 pointer-events: none;
-              ">${safeLabel}</div>`
+              ">${statusDotHtml}<span>${safeLabel}</span></div>`
             : ""
         }
       </div>
@@ -638,20 +655,40 @@ function LiveLocationMarker({
   if (!user) return null;
 
   const firstName = user.name.trim().split(/\s+/)[0] || user.name;
+  const isFresh = isLocationFresh(location.updated_at, 20);
   const label = `${firstName} · ${formatCompactRelative(location.updated_at)}`;
 
   return (
     <Marker
       position={[location.lat, location.lng]}
-      icon={createCustomIcon(color, initials, hasOverdue, isHighlighted, label)}
-      zIndexOffset={isHighlighted ? 1000 : 0}
+      icon={createCustomIcon(
+        color,
+        initials,
+        hasOverdue && isFresh,
+        isHighlighted,
+        label,
+        isFresh
+      )}
+      zIndexOffset={isHighlighted ? 1000 : isFresh ? 50 : 0}
       eventHandlers={{
         popupopen: () => setOpened(true),
       }}
     >
       <Popup minWidth={230}>
         <div className="p-0.5">
-          <p className="text-sm font-bold text-gray-900">{user.name}</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold text-gray-900">{user.name}</p>
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                isFresh
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-amber-100 text-amber-800"
+              )}
+            >
+              {isFresh ? "GPS Aktif" : "GPS Tidak Update"}
+            </span>
+          </div>
           <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
             {user.role}
           </p>
@@ -660,6 +697,11 @@ function LiveLocationMarker({
             lng={location.lng}
             updatedAt={location.updated_at}
             accuracy={location.accuracy}
+            extraLine={
+              isFresh
+                ? undefined
+                : "Aplikasi belum mengirim update posisi baru (kemungkinan ditutup / izin lokasi dibatasi HP)."
+            }
             geocodeEnabled={opened || isHighlighted}
           />
           {onSelectUser && (

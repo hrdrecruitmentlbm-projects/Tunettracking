@@ -256,3 +256,16 @@ export function formatLateDuration(
   return `${mins} menit`;
 }
 
+/**
+ * True when a GPS location timestamp is recent enough to be considered live.
+ * Used on radar map & roster to avoid showing hours-old positions as active.
+ */
+export function isLocationFresh(
+  iso: string | null | undefined,
+  maxMinutes: number = 20
+): boolean {
+  if (!iso) return false;
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts <= maxMinutes * 60_000;
+}
