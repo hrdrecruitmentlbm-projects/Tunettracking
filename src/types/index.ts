@@ -116,7 +116,7 @@ export const WIP_LIMITS: Partial<Record<TaskStatus, number>> = {
   in_progress: 8,
 };
 
-export type AttendanceType = "berangkat" | "pulang";
+export type AttendanceType = "berangkat" | "pulang" | "izin";
 export type AttendanceSource = "apk" | "web";
 
 export interface Attendance {
@@ -130,11 +130,13 @@ export interface Attendance {
   notes?: string | null;
   photo_file_id?: string | null;
   source?: AttendanceSource | null;
+  recorded_by?: string | null;
   created_at: string;
 }
 
 export interface AttendanceWithUser extends Attendance {
   user?: User;
+  recorded_by_user?: Pick<User, "id" | "name" | "role"> | null;
   todos?: AttendanceTodo[];
 }
 
@@ -156,12 +158,18 @@ export const ATTENDANCE_TYPE_CONFIG: Record<AttendanceType, { label: string; col
     color: "text-tunet-ember",
     bg: "bg-tunet-ember/20 border-tunet-ember/40",
   },
+  izin: {
+    label: "Izin",
+    color: "text-status-assigned",
+    bg: "bg-status-assigned/20 border-status-assigned/40",
+  },
 };
 
 export interface GroupedDay {
   date: string;
   berangkat: Attendance | null;
   pulang: Attendance | null;
+  izin: Attendance | null;
   durationMinutes: number | null;
   todos: AttendanceTodo[];
 }

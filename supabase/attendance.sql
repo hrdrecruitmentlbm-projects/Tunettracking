@@ -9,13 +9,14 @@
 create table if not exists public.attendance (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.users(id) on delete cascade,
-  type text not null check (type in ('berangkat', 'pulang')),
+  type text not null check (type in ('berangkat', 'pulang', 'izin')),
   timestamp timestamptz not null default now(),
   attendance_date date not null,
   location_lat double precision,
   location_lng double precision,
   notes text,
   source text check (source in ('apk', 'web')),
+  recorded_by uuid,
   created_at timestamptz not null default now()
 );
 
@@ -103,4 +104,4 @@ $$;
 --    DELETE (60-day cleanup function called via supabase.rpc).
 --    Without these grants, every query returns code 42501
 --    "permission denied for table attendance".
-grant select, insert, delete on public.attendance to service_role;
+grant select, insert, update, delete on public.attendance to service_role;

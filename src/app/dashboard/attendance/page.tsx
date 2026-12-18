@@ -10,17 +10,27 @@ import {
   AttendanceCoords,
   TodoFormDialog,
 } from "@/components/attendance/todo-form-dialog";
+import { IzinFormDialog } from "@/components/attendance/izin-form-dialog";
 import { TodoList } from "@/components/attendance/todo-list";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { COPY } from "@/lib/copy";
 import { upsertLocation } from "@/lib/db";
 import { isNativeApp } from "@/lib/native";
-import { Attendance, AttendanceReminderSettings, AttendanceStats, AttendanceTodo, GroupedDay } from "@/types";
-import { AlarmClock, Clock } from "lucide-react";
+import { RosterEntry } from "@/lib/attendance-matrix";
+import {
+  Attendance,
+  AttendanceReminderSettings,
+  AttendanceStats,
+  AttendanceTodo,
+  AttendanceWithUser,
+  GroupedDay,
+} from "@/types";
+import { AlarmClock, Clock, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 
 interface AttendancePayload {
-  today: Attendance[];
+  today: AttendanceWithUser[];
   history: GroupedDay[];
   stats: AttendanceStats;
 }
@@ -29,8 +39,12 @@ export default function AttendancePage() {
   const [data, setData] = useState<AttendancePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [todoDialogOpen, setTodoDialogOpen] = useState(false);
+  const [izinSelfOpen, setIzinSelfOpen] = useState(false);
+  const [izinLeaderOpen, setIzinLeaderOpen] = useState(false);
+  const [teamRoster, setTeamRoster] = useState<RosterEntry[]>([]);
   const [schedule, setSchedule] = useState<AttendanceReminderSettings | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isLeader, setIsLeader] = useState(false);
 
   const load = async (showSpinner: boolean = true) => {
     if (showSpinner) {
@@ -62,16 +76,33 @@ export default function AttendancePage() {
     let cancelled = false;
 
     async function checkInitial() {
+      let leader = false;
       try {
         const raw = localStorage.getItem("tutrack-user");
         if (raw) {
           const parsed = JSON.parse(raw) as { id?: string; role?: string };
-          if (parsed.role === "admin" && !cancelled) {
+          if (!cancelled && parsed.role === "admin") {
             setIsAdmin(true);
+          }
+          if (!cancelled && (parsed.role === "admin" || parsed.role === "noc")) {
+            setIsLeader(true);
+            leader = true;
           }
         }
       } catch {
         // ignore
+      }
+
+      if (leader) {
+        try {
+          const rosterRes = await fetch("/api/attendance/roster", { cache: "no-store" });
+          if (!cancelled && rosterRes.ok) {
+            const rosterJson = (await rosterRes.json()) as { roster?: RosterEntry[] };
+            setTeamRoster(rosterJson.roster ?? []);
+          }
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -111,7 +142,7 @@ export default function AttendancePage() {
     setData((prev) => {
       if (!prev) return prev;
       const newToday = [...prev.today.filter((t) => t.type !== record.type), record];
-      load();
+      void load(false);
       return { ...prev, today: newToday };
     });
   };
@@ -147,7 +178,6 @@ export default function AttendancePage() {
     }
 
     try {
-      // Build FormData for photo upload
       const formData = new FormData();
       formData.append("photo", photo!);
       formData.append(
@@ -169,7 +199,7 @@ export default function AttendancePage() {
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         if (res.status === 409) {
-          toast.error(COPY.attendance.duplicate);
+          toast.error(body.error || COPY.attendance.duplicate);
         } else {
           toast.error(body.error || COPY.attendance.failedRecord);
         }
@@ -203,12 +233,12 @@ export default function AttendancePage() {
   };
 
   const todayTodos: AttendanceTodo[] =
-    (data?.today.find((t) => t.type === "berangkat") as Attendance & { todos?: AttendanceTodo[] })?.todos ?? [];
+    data?.today.find((t) => t.type === "berangkat")?.todos ?? [];
 
   return (
     <DashboardLayout>
       <div className="min-h-screen bg-tunet-bg">
-        <div className="h-16 border-b border-tunet-border flex items-center px-6">
+        <div className="min-h-16 border-b border-tunet-border flex flex-wrap items-center justify-between gap-3 px-6 py-3">
           <div>
             <h1 className="text-lg font-semibold text-tunet-text">
               {COPY.attendance.title}
@@ -217,10 +247,21 @@ export default function AttendancePage() {
               {COPY.attendance.subtitle}
             </p>
           </div>
+          {isLeader && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIzinLeaderOpen(true)}
+              className="border-status-assigned/50 text-status-assigned hover:bg-status-assigned/15"
+            >
+              <UserPlus className="mr-1.5 h-4 w-4" />
+              {COPY.attendance.izinLeaderTeamAction}
+            </Button>
+          )}
         </div>
 
         <div className="p-6 space-y-6 max-w-6xl">
-
           {schedule && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-tunet-border bg-tunet-surface px-4 py-3 text-xs">
               <div className="flex items-center gap-2 text-tunet-text">
@@ -262,6 +303,8 @@ export default function AttendancePage() {
                 today={data?.today ?? []}
                 onRecorded={handleRecorded}
                 onBerangkatClick={handleBerangkatClick}
+                onIzinClick={() => setIzinSelfOpen(true)}
+                onIzinCancelled={() => void load(false)}
               />
             </CardContent>
           </Card>
@@ -305,6 +348,25 @@ export default function AttendancePage() {
         onOpenChange={setTodoDialogOpen}
         onSubmit={handleTodoSubmit}
       />
+
+      <IzinFormDialog
+        open={izinSelfOpen}
+        onOpenChange={setIzinSelfOpen}
+        mode="self"
+        onSuccess={handleRecorded}
+      />
+
+      {isLeader && (
+        <IzinFormDialog
+          open={izinLeaderOpen}
+          onOpenChange={setIzinLeaderOpen}
+          mode="leader"
+          roster={teamRoster}
+          onSuccess={() => {
+            void load(false);
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }

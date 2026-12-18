@@ -39,6 +39,15 @@ export const STATUS_META: Record<CellStatus, StatusMeta> = {
     glyph: "✓",
     isHadir: true,
   },
+  izin: {
+    label: COPY.attendance.adminStatusIzin,
+    description: COPY.attendance.adminStatusIzinLong,
+    cell: "bg-status-assigned/25 border-status-assigned/50 hover:bg-status-assigned/35",
+    dot: "bg-status-assigned",
+    badge: "bg-status-assigned/15 text-status-assigned border-status-assigned/40",
+    glyph: "I",
+    isHadir: false,
+  },
   anomali: {
     label: COPY.attendance.adminStatusAnomali,
     description: COPY.attendance.adminStatusAnomaliLong,
@@ -86,6 +95,7 @@ export const STATUS_FILTER_ORDER: Array<CellStatus | "all"> = [
   "alfaPagi",
   "alfaPulang",
   "alfa",
+  "izin",
   "anomali",
   "lengkap",
 ];

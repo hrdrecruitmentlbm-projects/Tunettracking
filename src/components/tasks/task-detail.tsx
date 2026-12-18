@@ -86,6 +86,7 @@ export function TaskDetail({
   const [uploading, setUploading] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const canReassign = currentUser?.role === "admin" || currentUser?.role === "noc" || currentUser?.role === "marketing";
   const isDeleted = !!task?.deleted_at;
@@ -183,6 +184,48 @@ export function TaskDetail({
     setDeleting(false);
   };
 
+  const compressTaskPhotoIfNeeded = async (file: File): Promise<File> => {
+    const allowedDirect = ["image/jpeg", "image/png", "image/webp"];
+    if (file.size <= 3.5 * 1024 * 1024 && allowedDirect.includes(file.type)) {
+      return file;
+    }
+
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Gagal memuat foto"));
+        el.src = imgUrl;
+      });
+
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const targetW = Math.max(1, Math.round((img.naturalWidth || 1280) * scale));
+      const targetH = Math.max(1, Math.round((img.naturalHeight || 960) * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85)
+      );
+      if (!blob) return file;
+      return new File([blob], `laporan-${Date.now()}.jpg`, {
+        type: "image/jpeg",
+        lastModified: Date.now(),
+      });
+    } catch {
+      return file;
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+  };
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0 || !task) return;
@@ -191,7 +234,8 @@ export function TaskDetail({
     try {
       const formData = new FormData();
       for (const file of Array.from(files)) {
-        formData.append("photos", file);
+        const prepared = await compressTaskPhotoIfNeeded(file);
+        formData.append("photos", prepared);
       }
 
       const res = await fetch(`/api/tasks/${task.id}/attachments`, {
@@ -211,6 +255,7 @@ export function TaskDetail({
     }
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (cameraInputRef.current) cameraInputRef.current.value = "";
   };
 
   const handleDeleteAttachment = async (attachmentId: string) => {
@@ -510,7 +555,15 @@ export function TaskDetail({
                 )}
               </div>
               {task.status !== "done" && (
-                <>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={handleUpload}
+                  />
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -522,14 +575,24 @@ export function TaskDetail({
                   <Button
                     size="sm"
                     variant="outline"
+                    onClick={() => cameraInputRef.current?.click()}
+                    disabled={uploading}
+                    className="h-7 text-xs border-tunet-green/40 bg-tunet-green/10 text-tunet-green hover:bg-tunet-green/20"
+                  >
+                    <Camera className="w-3 h-3 mr-1" />
+                    {uploading ? "Mengunggah..." : "Kamera"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={uploading}
                     className="h-7 text-xs border-tunet-border text-tunet-text"
                   >
                     <Upload className="w-3 h-3 mr-1" />
-                    {uploading ? "Mengunggah..." : "Add Photo"}
+                    Galeri
                   </Button>
-                </>
+                </div>
               )}
             </div>
 

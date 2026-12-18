@@ -19,6 +19,8 @@ import { AttendanceMatrix, MatrixCell } from "./attendance-matrix";
 export const EXPORT_STATUS = {
   /** Had at least one punch. */
   masuk: "MASUK",
+  /** Recorded excused leave with reason. */
+  izin: "IZIN",
   /** No punches at all -- inferred sick/leave, NOT confirmed. */
   isirahat: "ISIRAHAT",
   /** Had a punch but it was implausible (bad clock, data problem). */
@@ -30,6 +32,8 @@ export interface ExportRow {
   status: string;
   /** HH:MM in WIB, or "" when there is no punch. */
   time: string;
+  /** Reason/notes (for Izin entries). */
+  notes: string;
   /** True when status is the inferred ISIRAHAT rather than a recorded fact. */
   unverified: boolean;
 }
@@ -63,18 +67,29 @@ function exportTime(value: string | null | undefined): string {
 export function rowForCell(cell: MatrixCell): {
   status: string;
   time: string;
+  notes: string;
   unverified: boolean;
 } {
+  if (cell.status === "izin") {
+    return {
+      status: EXPORT_STATUS.izin,
+      time: "",
+      notes: cell.izinNotes ?? "",
+      unverified: false,
+    };
+  }
+
   if (cell.status === "anomali") {
     return {
       status: EXPORT_STATUS.anomali,
       time: cell.berangkat ? exportTime(cell.berangkat) : "",
+      notes: "",
       unverified: false,
     };
   }
 
   if (cell.status === "alfa") {
-    return { status: EXPORT_STATUS.isirahat, time: "", unverified: true };
+    return { status: EXPORT_STATUS.isirahat, time: "", notes: "", unverified: true };
   }
 
   // lengkap, alfaPagi, alfaPulang all have at least one punch -> they showed up.
@@ -82,16 +97,17 @@ export function rowForCell(cell: MatrixCell): {
     return {
       status: EXPORT_STATUS.masuk,
       time: exportTime(cell.berangkat),
+      notes: "",
       unverified: false,
     };
   }
   if (cell.pulang) {
     // Clocked out but never in. Writing the evening time in the morning column
     // would read as a normal check-in, so the row is marked unverified.
-    return { status: EXPORT_STATUS.masuk, time: "", unverified: true };
+    return { status: EXPORT_STATUS.masuk, time: "", notes: "", unverified: true };
   }
 
-  return { status: EXPORT_STATUS.isirahat, time: "", unverified: true };
+  return { status: EXPORT_STATUS.isirahat, time: "", notes: "", unverified: true };
 }
 
 /** Build the export rows for one date, in matrix order (worst attendance first). */
@@ -108,6 +124,7 @@ export function buildExportRows(
       name: person.name,
       status: mapped.status,
       time: mapped.time,
+      notes: mapped.notes,
       unverified: mapped.unverified,
     });
   }

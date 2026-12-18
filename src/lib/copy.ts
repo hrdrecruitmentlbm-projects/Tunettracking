@@ -734,6 +734,7 @@ export const COPY = {
     adminStatusBelumPulang: "Belum Pulang",
     adminStatusBelumBerangkat: "Belum Berangkat",
     adminStatusAnomali: "Anomali",
+    adminStatusIzin: "Izin",
 
     // ===== Rekap / Matrix =====
     adminStatsTitle: "Ringkasan Kehadiran",
@@ -758,13 +759,14 @@ export const COPY = {
     adminStatAvgDuration: "Rata-rata Durasi",
     adminStatUnreliable: "Tidak Pulang",
     adminStatAvgDurationNote: (n: number) =>
-      `Rata-rata dihitung dari ${n} hari dengan durasi yang valid. Hari tanpa absen dan anomali tidak dihitung.`,
+      `Rata-rata dihitung dari ${n} hari dengan durasi yang valid. Hari tanpa absen, izin, dan anomali tidak dihitung.`,
     adminColSummary: "Ringkasan",
     adminColTotal: "Total",
     adminColLastPresent: "Terakhir Absen",
     adminColLupaPagi: "Lupa Pagi",
     adminColLupaPulang: "Lupa Pulang",
     adminColAlphaFull: "Tanpa Absen",
+    adminColIzin: "Izin",
     adminColTotalMissing: "Total Kurang",
     adminColTotalHours: "Total Jam",
     adminFilterAll: "Semua",
@@ -776,6 +778,7 @@ export const COPY = {
     adminStatusAlphaLong: "Tidak ada absensi sama sekali di hari ini",
     adminStatusLengkapLong: "Absen berangkat dan pulang lengkap",
     adminStatusAnomaliLong: "Durasi tidak wajar, perlu diperiksa",
+    adminStatusIzinLong: "Tidak masuk dengan keterangan izin dan alasan",
     adminCellNoRecord: "Tidak ada catatan absensi",
     adminCellHoursUnknown: "Jam kerja tidak dapat dihitung",
     adminCellShowLog: "Lihat di tabel rekap",
@@ -783,7 +786,28 @@ export const COPY = {
     adminHideLog: "Sembunyikan rekap per absensi",
     adminRoleLegend: (role: string) => role.toUpperCase(),
     adminNoteNoLeaveTable:
-      "Belum ada data cuti/izin, jadi hari yang berizin tetap dihitung sebagai alfa.",
+      "Karyawan dengan status Izin (disertai alasan) tercatat resmi dan tidak dihitung sebagai Alfa.",
+
+    // ===== Izin =====
+    izinLabel: "Ajukan Izin",
+    izinShort: "Izin",
+    izinLeaderAction: "Catat Izin Karyawan",
+    izinLeaderTeamAction: "Catat Izin Anggota",
+    izinDialogTitle: "Keterangan Izin Tidak Masuk",
+    izinDialogEmployeeSubtitle: "Isi alasan izin jika Anda tidak berangkat hari ini.",
+    izinDialogLeaderSubtitle: "Catat keterangan izin atas nama karyawan yang tidak berangkat.",
+    izinEmployeeLabel: "Karyawan",
+    izinDateLabel: "Tanggal Izin",
+    izinReasonLabel: "Alasan Izin",
+    izinReasonPlaceholder: "Contoh: Sakit demam, urusan keluarga mendadak, kendala kendaraan...",
+    izinReasonRequired: "Alasan izin wajib diisi minimal 3 karakter",
+    izinSubmit: "Simpan Keterangan Izin",
+    izinSubmitting: "Menyimpan...",
+    izinRecorded: "Keterangan izin berhasil dicatat",
+    izinCancelButton: "Batalkan Izin",
+    izinCancelled: "Keterangan izin dibatalkan",
+    izinRecordedByLeader: (leaderName: string) => `Dicatat oleh leader: ${leaderName}`,
+    izinTodayBannerTitle: "Anda tercatat Izin hari ini",
 
     // ===== Excel export =====
     exportButton: "Export Excel",
@@ -792,8 +816,9 @@ export const COPY = {
     exportColName: "Nama",
     exportColStatus: "Jam Kerja Scan Masuk",
     exportColTime: "Waktu",
+    exportColNotes: "Keterangan",
     exportWarningUnverified:
-      "Sel kuning = ISIRAHAT hasil inferensi, belum ada data izin. Periksa manual sebelum dipakai.",
+      "Sel kuning = ISIRAHAT hasil inferensi tanpa keterangan izin. Periksa manual sebelum dipakai.",
     todoFormTitle: "Daftar Tugas Hari Ini",
     todoFormDescription: "Foto selfie wajib diunggah. To-do list dapat diisi jika diperlukan.",
     todoPlaceholder: "Tugas",

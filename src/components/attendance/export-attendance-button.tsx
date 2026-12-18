@@ -55,6 +55,7 @@ export function ExportAttendanceButton({
           { header: COPY.attendance.exportColName, key: "name", width: 28 },
           { header: COPY.attendance.exportColStatus, key: "status", width: 20 },
           { header: COPY.attendance.exportColTime, key: "time", width: 12 },
+          { header: COPY.attendance.exportColNotes, key: "notes", width: 34 },
         ];
 
         // Bold the header row.
@@ -62,7 +63,12 @@ export function ExportAttendanceButton({
         header.font = { bold: true };
 
         for (const r of buildExportRows(matrix, date)) {
-          const row = sheet.addRow({ name: r.name, status: r.status, time: r.time });
+          const row = sheet.addRow({
+            name: r.name,
+            status: r.status,
+            time: r.time,
+            notes: r.notes,
+          });
           // Inferred ISIRAHAT / lupa-pagi rows are tinted so a human can find
           // and correct them before this sheet goes anywhere near payroll.
           if (r.unverified) {

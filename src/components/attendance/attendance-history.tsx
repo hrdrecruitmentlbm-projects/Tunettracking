@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { GroupedDay } from "@/types";
 import { formatAttendanceDate, formatTimeWIB, formatDuration } from "@/lib/time";
 import { COPY } from "@/lib/copy";
-import { CalendarOff, Check, AlertTriangle, ImageIcon } from "lucide-react";
+import { CalendarOff, Check, AlertTriangle, ImageIcon, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState, useCallback } from "react";
 
@@ -101,12 +101,17 @@ export function AttendanceHistory({ rows, loading }: AttendanceHistoryProps) {
         </TableHeader>
         <TableBody>
           {rows.map((r) => {
+            const isIzin = Boolean(r.izin && !r.berangkat && !r.pulang);
             const complete = !!(r.berangkat && r.pulang);
-            const statusColor = complete
+            const statusColor = isIzin
+              ? "bg-status-assigned/15 text-status-assigned border-status-assigned/40"
+              : complete
               ? "bg-tunet-green/15 text-tunet-green border-tunet-green/40"
               : "bg-tunet-ember/15 text-tunet-ember border-tunet-ember/40";
-            const StatusIcon = complete ? Check : AlertTriangle;
-            const statusLabel = complete
+            const StatusIcon = isIzin ? FileText : complete ? Check : AlertTriangle;
+            const statusLabel = isIzin
+              ? COPY.attendance.adminStatusIzin
+              : complete
               ? COPY.attendance.adminStatusLengkap
               : r.berangkat
               ? COPY.attendance.adminStatusBelumPulang
@@ -118,7 +123,12 @@ export function AttendanceHistory({ rows, loading }: AttendanceHistoryProps) {
             return (
               <TableRow key={r.date} className="border-tunet-border">
                 <TableCell className="text-sm text-tunet-text">
-                  {formatAttendanceDate(r.date)}
+                  <div>{formatAttendanceDate(r.date)}</div>
+                  {isIzin && r.izin?.notes && (
+                    <p className="mt-0.5 text-xs text-tunet-text-muted max-w-xs whitespace-normal">
+                      Alasan: {r.izin.notes}
+                    </p>
+                  )}
                 </TableCell>
                 <TableCell>
                   {photoId ? (
@@ -142,13 +152,13 @@ export function AttendanceHistory({ rows, loading }: AttendanceHistoryProps) {
                   )}
                 </TableCell>
                 <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text">
-                  {formatTimeWIB(r.berangkat?.timestamp)}
+                  {isIzin ? "—" : formatTimeWIB(r.berangkat?.timestamp)}
                 </TableCell>
                 <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text">
-                  {formatTimeWIB(r.pulang?.timestamp)}
+                  {isIzin ? "—" : formatTimeWIB(r.pulang?.timestamp)}
                 </TableCell>
                 <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text-muted">
-                  {formatDuration(r.durationMinutes)}
+                  {isIzin ? "-" : formatDuration(r.durationMinutes)}
                 </TableCell>
                 <TableCell>
                   <span

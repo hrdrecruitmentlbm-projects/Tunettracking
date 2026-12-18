@@ -14,6 +14,8 @@ import {
 export interface RecordAttendanceInput {
   user_id: string;
   type: AttendanceType;
+  attendance_date?: string | null;
+  recorded_by?: string | null;
   location_lat?: number | null;
   location_lng?: number | null;
   notes?: string | null;
@@ -22,25 +24,70 @@ export interface RecordAttendanceInput {
   source?: AttendanceSource | null;
 }
 
+export interface RecordAttendanceResult {
+  record: Attendance | null;
+  conflictReason?: string;
+  error?: string;
+}
+
 /**
- * Record a Berangkat or Pulang check-in.
- * Relies on the unique index `(user_id, attendance_date, type)` to prevent
- * duplicates within a single WIB day.
- *
- * Returns the inserted row, or null if a duplicate already exists.
- *
- * Uses supabaseAdmin (service-role) to bypass RLS — this function is only
- * called from API routes which authenticate via the session cookie.
+ * Record a Berangkat, Pulang, or Izin entry.
+ * Enforces mutual exclusivity between Izin and Berangkat/Pulang on the same WIB date.
  */
 export async function recordAttendance(
   input: RecordAttendanceInput
-): Promise<Attendance | null> {
+): Promise<RecordAttendanceResult> {
   const attendanceDateResult = await supabaseAdmin.rpc("attendance_today_jakarta");
-  const attendanceDate =
+  const todayJakarta =
     (attendanceDateResult.data as string | null) ??
-    new Date().toISOString().slice(0, 10);
+    getJakartaClock().date;
+  const attendanceDate = input.attendance_date || todayJakarta;
 
-  console.log("[attendance] Inserting record:", { user_id: input.user_id, type: input.type, photo_file_id: input.photo_file_id });
+  const { data: existingRows, error: existingErr } = await supabaseAdmin
+    .from("attendance")
+    .select("id, type")
+    .eq("user_id", input.user_id)
+    .eq("attendance_date", attendanceDate);
+
+  if (existingErr) {
+    console.error("Error checking existing attendance:", existingErr);
+  } else if (existingRows && existingRows.length > 0) {
+    const existingTypes = new Set(
+      (existingRows as Array<{ id: string; type: AttendanceType }>).map((r) => r.type)
+    );
+    if (input.type === "izin") {
+      if (existingTypes.has("izin")) {
+        return {
+          record: null,
+          conflictReason: "Sudah tercatat Izin pada tanggal tersebut",
+        };
+      }
+      return {
+        record: null,
+        conflictReason: "Sudah ada catatan absen masuk/pulang pada tanggal tersebut",
+      };
+    }
+    if (existingTypes.has("izin")) {
+      return {
+        record: null,
+        conflictReason: "Tanggal tersebut sudah tercatat Izin",
+      };
+    }
+    if (existingTypes.has(input.type)) {
+      return {
+        record: null,
+        conflictReason: "Sudah absen untuk tipe ini pada tanggal tersebut",
+      };
+    }
+  }
+
+  console.log("[attendance] Inserting record:", {
+    user_id: input.user_id,
+    type: input.type,
+    attendance_date: attendanceDate,
+    recorded_by: input.recorded_by ?? null,
+    photo_file_id: input.photo_file_id,
+  });
 
   const basePayload = {
     user_id: input.user_id,
@@ -52,40 +99,64 @@ export async function recordAttendance(
     photo_file_id: input.photo_file_id ?? null,
   };
 
+  const isMissingCol = (err: { code?: string; message?: string } | null, col?: string) => {
+    if (!err) return false;
+    const msg = (err.message || "").toLowerCase();
+    const codeMatch = err.code === "42703" || err.code === "PGRST204";
+    if (!col) return codeMatch;
+    return (codeMatch || msg.includes("column")) && msg.includes(col.toLowerCase());
+  };
+
   let { data, error } = await supabaseAdmin
     .from("attendance")
     .insert({
       ...basePayload,
       source: input.source ?? null,
+      recorded_by: input.recorded_by ?? null,
     })
     .select()
     .single();
 
-  if (
-    error &&
-    (error.code === "42703" ||
-      error.code === "PGRST204" ||
-      (error.message || "").toLowerCase().includes("source"))
-  ) {
-    // Graceful fallback if the optional `source` column has not been migrated in Supabase yet
+  if (error && (isMissingCol(error, "recorded_by") || isMissingCol(error, "source"))) {
+    // Graceful fallback if optional columns (`recorded_by` / `source`) are not yet migrated
     ({ data, error } = await supabaseAdmin
       .from("attendance")
-      .insert(basePayload)
+      .insert({
+        ...basePayload,
+        source: input.source ?? null,
+      })
       .select()
       .single());
+
+    if (error && isMissingCol(error, "source")) {
+      ({ data, error } = await supabaseAdmin
+        .from("attendance")
+        .insert(basePayload)
+        .select()
+        .single());
+    }
   }
 
   if (error) {
-    // Unique violation = already clocked in/out today
     if (error.code === "23505") {
-      return null;
+      return {
+        record: null,
+        conflictReason: "Sudah ada catatan absensi untuk tipe ini pada tanggal tersebut",
+      };
+    }
+    if (error.code === "23514") {
+      return {
+        record: null,
+        error:
+          "Kolom tipe absensi di database belum mendukung 'izin'. Jalankan migrasi SQL supabase/attendance-izin.sql di Supabase.",
+      };
     }
     console.error("Error recording attendance:", error);
-    return null;
+    return { record: null, error: "Gagal mencatat absensi" };
   }
 
   // Insert todos if provided (Berangkat only)
-  if (input.todos && input.todos.length > 0 && data) {
+  if (input.todos && input.todos.length > 0 && data && input.type === "berangkat") {
     const todoRows = input.todos
       .filter((t) => t.trim().length > 0)
       .map((title) => ({
@@ -103,15 +174,15 @@ export async function recordAttendance(
     }
   }
 
-  return data as Attendance;
+  return { record: data as Attendance };
 }
 
 /**
- * Fetch today's attendance records for a user (0, 1, or 2 entries).
+ * Fetch today's attendance records for a user.
  */
-export async function getTodayAttendance(userId: string): Promise<Attendance[]> {
+export async function getTodayAttendance(userId: string): Promise<AttendanceWithUser[]> {
   const todayResult = await supabaseAdmin.rpc("attendance_today_jakarta");
-  const today = (todayResult.data as string | null) ?? new Date().toISOString().slice(0, 10);
+  const today = (todayResult.data as string | null) ?? getJakartaClock().date;
 
   const { data, error } = await supabaseAdmin
     .from("attendance")
@@ -125,14 +196,29 @@ export async function getTodayAttendance(userId: string): Promise<Attendance[]> 
     return [];
   }
 
-  const rows = (data || []) as Attendance[];
+  const rows = (data || []) as AttendanceWithUser[];
 
-  // Attach todos to each attendance record
   if (rows.length > 0) {
     const ids = rows.map((r) => r.id);
     const todoMap = await getAttendanceTodos(ids);
+    const recorderIds = Array.from(
+      new Set(rows.map((r) => r.recorded_by).filter((v): v is string => Boolean(v)))
+    );
+    const recorderMap = new Map<string, Pick<User, "id" | "name" | "role">>();
+    if (recorderIds.length > 0) {
+      const { data: recorders } = await supabaseAdmin
+        .from("users")
+        .select("id, name, role")
+        .in("id", recorderIds);
+      for (const rec of (recorders || []) as Array<Pick<User, "id" | "name" | "role">>) {
+        recorderMap.set(rec.id, rec);
+      }
+    }
     for (const row of rows) {
-      (row as Attendance & { todos: AttendanceTodo[] }).todos = todoMap.get(row.id) ?? [];
+      row.todos = todoMap.get(row.id) ?? [];
+      if (row.recorded_by) {
+        row.recorded_by_user = recorderMap.get(row.recorded_by) ?? null;
+      }
     }
   }
 
@@ -208,14 +294,17 @@ function groupByDay(
         date: row.attendance_date,
         berangkat: null,
         pulang: null,
+        izin: null,
         durationMinutes: null,
         todos: [],
       };
     if (row.type === "berangkat") {
       existing.berangkat = row;
       existing.todos = todoMap.get(row.id) ?? [];
-    } else {
+    } else if (row.type === "pulang") {
       existing.pulang = row;
+    } else if (row.type === "izin") {
+      existing.izin = row;
     }
     if (existing.berangkat && existing.pulang) {
       const diff =
@@ -355,7 +444,80 @@ export async function getAllAttendance(
     }
   }
 
+  // Resolve leader/recorder names without adding ambiguous FK embeds
+  const recorderIds = Array.from(
+    new Set(rows.map((r) => r.recorded_by).filter((v): v is string => Boolean(v)))
+  );
+  if (recorderIds.length > 0) {
+    const { data: recorders } = await supabaseAdmin
+      .from("users")
+      .select("id, name, role")
+      .in("id", recorderIds);
+    const recorderMap = new Map<string, Pick<User, "id" | "name" | "role">>();
+    for (const rec of (recorders || []) as Array<Pick<User, "id" | "name" | "role">>) {
+      recorderMap.set(rec.id, rec);
+    }
+    for (const row of rows) {
+      if (row.recorded_by) {
+        row.recorded_by_user = recorderMap.get(row.recorded_by) ?? null;
+      }
+    }
+  }
+
   return rows;
+}
+
+/**
+ * Cancel an accidental `izin` record.
+ * Leaders (`admin` / `noc`) can cancel any `izin`; employees can cancel their
+ * own `izin` for today WIB only.
+ */
+export async function deleteAttendanceIzin(
+  attendanceId: string,
+  requesterUserId: string,
+  isLeader: boolean
+): Promise<{ deleted: boolean; error?: string; status?: number }> {
+  const { data: existing, error: fetchErr } = await supabaseAdmin
+    .from("attendance")
+    .select("id, user_id, type, attendance_date")
+    .eq("id", attendanceId)
+    .maybeSingle();
+
+  if (fetchErr || !existing) {
+    return { deleted: false, error: "Catatan izin tidak ditemukan", status: 404 };
+  }
+
+  if (existing.type !== "izin") {
+    return { deleted: false, error: "Hanya catatan izin yang dapat dibatalkan", status: 400 };
+  }
+
+  if (!isLeader) {
+    if (existing.user_id !== requesterUserId) {
+      return { deleted: false, error: "Tidak memiliki izin menghapus catatan ini", status: 403 };
+    }
+    const todayResult = await supabaseAdmin.rpc("attendance_today_jakarta");
+    const today = (todayResult.data as string | null) ?? getJakartaClock().date;
+    if (existing.attendance_date !== today) {
+      return {
+        deleted: false,
+        error: "Hanya leader yang dapat membatalkan izin untuk tanggal sebelumnya",
+        status: 403,
+      };
+    }
+  }
+
+  const { error: deleteErr } = await supabaseAdmin
+    .from("attendance")
+    .delete()
+    .eq("id", attendanceId)
+    .eq("type", "izin");
+
+  if (deleteErr) {
+    console.error("Error deleting attendance izin:", deleteErr);
+    return { deleted: false, error: "Gagal membatalkan izin", status: 500 };
+  }
+
+  return { deleted: true };
 }
 
 export interface JakartaClock {
@@ -506,7 +668,7 @@ export async function getMissingAttendanceForDate(
         .from("attendance")
         .select("user_id")
         .eq("attendance_date", date)
-        .eq("type", type),
+        .in("type", [type, "izin"]),
     ]);
 
   if (usersError || attError) {

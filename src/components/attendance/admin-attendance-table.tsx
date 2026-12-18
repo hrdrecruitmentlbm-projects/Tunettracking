@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { AttendanceSource, AttendanceWithUser, AttendanceTodo, ROLE_LABELS, UserRole, USER_ROLES } from "@/types";
 import { formatAttendanceDate, formatTimeWIB, formatDuration } from "@/lib/time";
 import { COPY } from "@/lib/copy";
-import { Search, CalendarOff, Check, AlertTriangle, X, ChevronDown, ChevronRight, ListTodo, ImageIcon, Smartphone, Globe } from "lucide-react";
+import { Search, CalendarOff, Check, AlertTriangle, X, ChevronDown, ChevronRight, ListTodo, ImageIcon, Smartphone, Globe, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fetchAttendancePhotoUrl as fetchAttendancePhotoUrlShared } from "./attendance-photo";
 
@@ -42,10 +42,11 @@ interface GroupedRow {
   date: string;
   berangkat: string | null;
   pulang: string | null;
+  izin: AttendanceWithUser | null;
   berangkatSource: AttendanceSource | null;
   pulangSource: AttendanceSource | null;
   durationMinutes: number | null;
-  status: "complete" | "incomplete" | "anomali";
+  status: "complete" | "incomplete" | "anomali" | "izin";
   todos: AttendanceTodo[];
   photo_file_id: string | null;
 }
@@ -63,6 +64,7 @@ function groupAdminRows(rows: AttendanceWithUser[]): GroupedRow[] {
         date: r.attendance_date,
         berangkat: null,
         pulang: null,
+        izin: null,
         berangkatSource: null,
         pulangSource: null,
         durationMinutes: null,
@@ -81,14 +83,18 @@ function groupAdminRows(rows: AttendanceWithUser[]): GroupedRow[] {
       if (r.photo_file_id) {
         existing.photo_file_id = r.photo_file_id;
       }
-    } else {
+    } else if (r.type === "pulang") {
       existing.pulang = r.timestamp;
       if (r.source === "apk" || r.source === "web") {
         existing.pulangSource = r.source;
       }
+    } else if (r.type === "izin") {
+      existing.izin = r;
     }
 
-    if (existing.berangkat && existing.pulang) {
+    if (existing.izin && !existing.berangkat && !existing.pulang) {
+      existing.status = "izin";
+    } else if (existing.berangkat && existing.pulang) {
       const diff =
         new Date(existing.pulang).getTime() - new Date(existing.berangkat).getTime();
       existing.durationMinutes = Math.max(0, Math.round(diff / 60000));
@@ -259,6 +265,12 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
                       cls: "bg-tunet-green/15 text-tunet-green border-tunet-green/40",
                       Icon: Check,
                     };
+                  case "izin":
+                    return {
+                      label: COPY.attendance.adminStatusIzin,
+                      cls: "bg-status-assigned/15 text-status-assigned border-status-assigned/40",
+                      Icon: FileText,
+                    };
                   case "anomali":
                     return {
                       label: COPY.attendance.adminStatusAnomali,
@@ -290,8 +302,9 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
               const isExpanded = expandedRows.has(rowKey);
               const hasTodos = r.todos.length > 0;
               const hasPhoto = !!r.photo_file_id;
+              const hasIzin = !!r.izin;
               const hasSource = !!r.berangkatSource || !!r.pulangSource;
-              const isExpandable = hasTodos || hasPhoto || hasSource;
+              const isExpandable = hasTodos || hasPhoto || hasSource || hasIzin;
 
               return (
                 <>
@@ -352,13 +365,13 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
                       )}
                     </TableCell>
                     <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text">
-                      {formatTimeWIB(r.berangkat)}
+                      {hasIzin ? "—" : formatTimeWIB(r.berangkat)}
                     </TableCell>
                     <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text">
-                      {formatTimeWIB(r.pulang)}
+                      {hasIzin ? "—" : formatTimeWIB(r.pulang)}
                     </TableCell>
                     <TableCell className="font-mono-data text-sm tabular-nums text-tunet-text-muted">
-                      {formatDuration(r.durationMinutes)}
+                      {hasIzin ? "-" : formatDuration(r.durationMinutes)}
                     </TableCell>
                     <TableCell>
                       <span
@@ -372,10 +385,28 @@ export function AdminAttendanceTable({ rows, loading }: AdminAttendanceTableProp
                       </span>
                     </TableCell>
                   </TableRow>
-                  {isExpanded && (hasTodos || hasPhoto || hasSource) && (
+                  {isExpanded && (hasTodos || hasPhoto || hasSource || hasIzin) && (
                     <TableRow key={`${rowKey}-todos`} className="border-tunet-border bg-tunet-bg/30">
                       <TableCell colSpan={8} className="px-6 py-3">
                         <div className="flex flex-wrap items-start gap-6">
+                          {hasIzin && r.izin && (
+                            <div className="flex items-start gap-2">
+                              <FileText className="h-4 w-4 text-status-assigned mt-0.5 shrink-0" />
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-medium text-tunet-text-muted">
+                                  Alasan Izin:
+                                </p>
+                                <p className="text-sm text-tunet-text">
+                                  {r.izin.notes || "-"}
+                                </p>
+                                {r.izin.recorded_by_user && (
+                                  <p className="text-xs text-tunet-text-muted">
+                                    {COPY.attendance.izinRecordedByLeader(r.izin.recorded_by_user.name)}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
                           {hasPhoto && (
                             <div>
                               <p className="text-xs font-medium text-tunet-text-muted mb-2">

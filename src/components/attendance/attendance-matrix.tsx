@@ -20,11 +20,13 @@ import {
   filterLabel,
 } from "./attendance-status-meta";
 import { fetchAttendancePhotoUrl } from "./attendance-photo";
-import { Grid3x3, ImageIcon, ListTodo, Info, Smartphone, Globe } from "lucide-react";
+import { Grid3x3, ImageIcon, ListTodo, Info, Smartphone, Globe, FileText, Undo2 } from "lucide-react";
 
 interface AttendanceMatrixGridProps {
   matrix: AttendanceMatrix;
   loading?: boolean;
+  onRecordIzin?: (userId: string, date: string) => void;
+  onCancelIzin?: (attendanceId: string) => void;
 }
 
 const ROLE_COLOR: Record<string, string> = {
@@ -44,7 +46,12 @@ function shortDate(date: string): { day: string; dow: string } {
   };
 }
 
-export function AttendanceMatrixGrid({ matrix, loading }: AttendanceMatrixGridProps) {
+export function AttendanceMatrixGrid({
+  matrix,
+  loading,
+  onRecordIzin,
+  onCancelIzin,
+}: AttendanceMatrixGridProps) {
   const [filter, setFilter] = useState<CellStatus | "all">("all");
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
@@ -238,8 +245,11 @@ export function AttendanceMatrixGrid({ matrix, loading }: AttendanceMatrixGridPr
                             <CellDetail
                               cell={cell}
                               personName={person.name}
+                              userId={person.userId}
                               onLoadPhoto={loadPhoto}
                               photoUrl={cell.photo_file_id ? photoUrls[cell.photo_file_id] : undefined}
+                              onRecordIzin={onRecordIzin}
+                              onCancelIzin={onCancelIzin}
                             />
                           </PopoverContent>
                         </Popover>
@@ -257,6 +267,11 @@ export function AttendanceMatrixGrid({ matrix, loading }: AttendanceMatrixGridPr
                     >
                       {person.hadir}/{person.scheduled}
                     </span>
+                    {person.izin > 0 && (
+                      <span className="ml-1.5 font-mono-data text-[10px] tabular-nums text-status-assigned">
+                        +{person.izin} izin
+                      </span>
+                    )}
                     {person.tidakHadir > 0 && (
                       <span className="ml-1.5 font-mono-data text-[10px] tabular-nums text-tunet-text-muted">
                         −{person.tidakHadir}
@@ -325,13 +340,19 @@ export function AttendanceMatrixGrid({ matrix, loading }: AttendanceMatrixGridPr
 function CellDetail({
   cell,
   personName,
+  userId,
   onLoadPhoto,
   photoUrl,
+  onRecordIzin,
+  onCancelIzin,
 }: {
   cell: MatrixCell;
   personName: string;
+  userId: string;
   onLoadPhoto: (path: string) => Promise<string | null | undefined>;
   photoUrl?: string;
+  onRecordIzin?: (userId: string, date: string) => void;
+  onCancelIzin?: (attendanceId: string) => void;
 }) {
   const meta = STATUS_META[cell.status];
   return (
@@ -356,7 +377,54 @@ function CellDetail({
         {meta.description}
       </p>
 
-      {cell.status !== "alfa" && (
+      {cell.status === "izin" && (
+        <div className="space-y-2 border-t border-tunet-border pt-2">
+          <div className="flex items-start gap-1.5 text-[11px]">
+            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-assigned" />
+            <div className="space-y-0.5">
+              <p className="font-medium text-tunet-text">Alasan Izin:</p>
+              <p className="text-tunet-text/90 whitespace-normal">
+                {cell.izinNotes || "-"}
+              </p>
+            </div>
+          </div>
+          {cell.izinTimestamp && (
+            <p className="font-mono-data text-[10px] text-tunet-text-muted">
+              Dicatat pukul {formatTimeWIB(cell.izinTimestamp)} WIB
+            </p>
+          )}
+          {cell.izinRecordedByName && (
+            <p className="text-[10px] text-tunet-text-muted">
+              {COPY.attendance.izinRecordedByLeader(cell.izinRecordedByName)}
+            </p>
+          )}
+          {onCancelIzin && cell.izinId && (
+            <button
+              type="button"
+              onClick={() => onCancelIzin(cell.izinId!)}
+              className="inline-flex items-center gap-1 rounded border border-status-overdue/40 px-2 py-1 text-[11px] text-status-overdue hover:bg-status-overdue/10 transition-colors"
+            >
+              <Undo2 className="h-3 w-3" />
+              {COPY.attendance.izinCancelButton}
+            </button>
+          )}
+        </div>
+      )}
+
+      {cell.status === "alfa" && onRecordIzin && (
+        <div className="border-t border-tunet-border pt-2">
+          <button
+            type="button"
+            onClick={() => onRecordIzin(userId, cell.date)}
+            className="inline-flex items-center gap-1.5 rounded border border-status-assigned/50 bg-status-assigned/10 px-2.5 py-1 text-[11px] font-medium text-status-assigned hover:bg-status-assigned/20 transition-colors"
+          >
+            <FileText className="h-3 w-3" />
+            Catat Izin Tanggal Ini
+          </button>
+        </div>
+      )}
+
+      {cell.status !== "alfa" && cell.status !== "izin" && (
         <div className="grid grid-cols-2 gap-2 border-t border-tunet-border pt-2 font-mono-data text-[11px] tabular-nums">
           <div>
             <div className="text-tunet-text-muted">{COPY.attendance.adminColBerangkat}</div>

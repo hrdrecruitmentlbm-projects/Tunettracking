@@ -112,6 +112,12 @@ export function AttendanceMissingList({
                     >
                       {COPY.attendance.adminColAlphaFull}
                     </TableHead>
+                    <TableHead
+                      className="text-center text-tunet-text-muted"
+                      title={COPY.attendance.adminStatusIzinLong}
+                    >
+                      {COPY.attendance.adminColIzin}
+                    </TableHead>
                     <TableHead className="text-center text-tunet-text-muted">
                       {COPY.attendance.adminColTotalMissing}
                     </TableHead>
@@ -195,6 +201,17 @@ export function AttendanceMissingList({
                           )}
                         </TableCell>
                         <TableCell className="text-center">
+                          {r.izin > 0 ? (
+                            <span className="font-mono-data text-sm font-medium tabular-nums text-status-assigned">
+                              {r.izin}
+                            </span>
+                          ) : (
+                            <span className="font-mono-data text-sm text-tunet-text-muted">
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-center">
                           <span
                             className={cn(
                               "font-mono-data text-sm font-semibold tabular-nums",
@@ -233,8 +250,8 @@ export function AttendanceMissingList({
                                 key={d}
                                 type="button"
                                 onClick={() => onSelectDate?.(r.userId, d)}
-                                title={`${d} — lihat di matriks`}
-                                className="rounded border border-tunet-border bg-tunet-bg px-1.5 py-0.5 font-mono-data text-[10px] tabular-nums text-tunet-text-muted transition-colors hover:border-tunet-signal/50 hover:text-tunet-signal"
+                                title={`${d} — klik untuk catat izin`}
+                                className="rounded border border-tunet-border bg-tunet-bg px-1.5 py-0.5 font-mono-data text-[10px] tabular-nums text-tunet-text-muted transition-colors hover:border-status-assigned/60 hover:text-status-assigned"
                               >
                                 {formatShortDate(d)}
                               </button>

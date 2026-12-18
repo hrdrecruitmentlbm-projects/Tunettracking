@@ -67,6 +67,7 @@ export function TodoFormDialog({
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [cameraFullscreen, setCameraFullscreen] = useState(true);
   const [coords, setCoords] = useState<AttendanceCoords | null>(null);
   const [address, setAddress] = useState<string | null>(null);
   const [userName] = useState<string | null>(() => {
@@ -178,6 +179,7 @@ export function TodoFormDialog({
   const removePhoto = useCallback(() => {
     setPhoto(null);
     setPhotoPreview(null);
+    setCameraFullscreen(true);
   }, []);
 
   const addItem = () => {
@@ -191,6 +193,16 @@ export function TodoFormDialog({
   const updateItem = (index: number, value: string) => {
     setItems((prev) => prev.map((item, i) => (i === index ? value : item)));
   };
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        setCameraFullscreen(true);
+      }
+      onOpenChange(nextOpen);
+    },
+    [onOpenChange]
+  );
 
   const handleSubmit = async () => {
     const validItems = items.filter((t) => t.trim().length > 0);
@@ -212,10 +224,31 @@ export function TodoFormDialog({
       : `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`
     : "Mengambil posisi GPS...";
 
+  const isCameraFullscreen = cameraFullscreen && !photoPreview && !processing;
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="sm:max-w-md flex flex-col gap-0">
-        <SheetHeader>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
+      <SheetContent
+        showCloseButton={!isCameraFullscreen}
+        className={
+          isCameraFullscreen
+            ? "data-[side=right]:inset-0 data-[side=right]:w-full data-[side=right]:max-w-none sm:data-[side=right]:max-w-none h-dvh border-0 p-0 bg-black flex flex-col gap-0"
+            : "data-[side=right]:w-full sm:data-[side=right]:max-w-md flex flex-col gap-0"
+        }
+      >
+        {isCameraFullscreen ? (
+          <PhotoPickerButton
+            autoStart={open}
+            fullscreen
+            locationLabel={locationLabel}
+            onCapture={handleCapture}
+            onOpenForm={() => setCameraFullscreen(false)}
+            onClose={() => handleOpenChange(false)}
+            disabled={processing}
+          />
+        ) : (
+          <>
+            <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <ListTodo className="h-5 w-5 text-tunet-green" />
             {COPY.attendance.todoFormTitle}
@@ -276,6 +309,7 @@ export function TodoFormDialog({
                 autoStart={open}
                 locationLabel={locationLabel}
                 onCapture={handleCapture}
+                onRequestFullscreen={() => setCameraFullscreen(true)}
                 disabled={processing}
               />
             )}
@@ -343,7 +377,7 @@ export function TodoFormDialog({
         <SheetFooter>
           <Button
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={() => handleOpenChange(false)}
             disabled={submitting}
           >
             {COPY.actions.cancel}
@@ -363,6 +397,8 @@ export function TodoFormDialog({
             )}
           </Button>
         </SheetFooter>
+          </>
+        )}
       </SheetContent>
     </Sheet>
   );

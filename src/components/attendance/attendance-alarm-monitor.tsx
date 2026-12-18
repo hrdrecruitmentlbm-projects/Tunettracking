@@ -24,6 +24,7 @@ interface ReminderCheckResponse {
     currentWibWeekday: number;
     hasBerangkat: boolean;
     hasPulang: boolean;
+    hasIzin?: boolean;
   };
 }
 
@@ -122,7 +123,7 @@ export function AttendanceAlarmMonitor() {
     if (!state?.settings || !state.todayStatus) return;
     const { settings, todayStatus } = state;
 
-    if (!settings.enabled) {
+    if (!settings.enabled || todayStatus.hasIzin) {
       setActiveAlarm(null);
       return;
     }

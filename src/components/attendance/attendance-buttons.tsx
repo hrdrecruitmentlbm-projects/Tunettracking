@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Attendance, AttendanceType } from "@/types";
+import { Attendance, AttendanceType, AttendanceWithUser } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatTimeWIB } from "@/lib/time";
 import { upsertLocation } from "@/lib/db";
@@ -12,34 +12,53 @@ import {
   checkAttendancePermissions,
 } from "@/lib/attendance-permissions";
 import { PermissionGateDialog } from "./permission-gate-dialog";
-import { ArrowRightToLine, ArrowLeftFromLine, Check, MapPin, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  ArrowRightToLine,
+  ArrowLeftFromLine,
+  Check,
+  MapPin,
+  Loader2,
+  FileText,
+  Undo2,
+} from "lucide-react";
 import { toast } from "sonner";
 
 interface AttendanceButtonsProps {
-  today: Attendance[];
+  today: AttendanceWithUser[];
   onRecorded: (record: Attendance) => void;
   onBerangkatClick?: () => void;
+  onIzinClick?: () => void;
+  onIzinCancelled?: () => void;
 }
 
 interface ButtonState {
-  type: AttendanceType;
+  type: "berangkat" | "pulang";
   recorded: Attendance | null;
   disabled: boolean;
 }
 
-export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: AttendanceButtonsProps) {
+export function AttendanceButtons({
+  today,
+  onRecorded,
+  onBerangkatClick,
+  onIzinClick,
+  onIzinCancelled,
+}: AttendanceButtonsProps) {
   const [submitting, setSubmitting] = useState<AttendanceType | null>(null);
+  const [cancellingIzin, setCancellingIzin] = useState(false);
   const [checkingPerms, setCheckingPerms] = useState(false);
   const [permGateOpen, setPermGateOpen] = useState(false);
   const [permState, setPermState] = useState<AttendancePermissionState | null>(null);
-  const [pendingAction, setPendingAction] = useState<AttendanceType | null>(null);
+  const [pendingAction, setPendingAction] = useState<"berangkat" | "pulang" | null>(null);
 
   const berangkat = today.find((t) => t.type === "berangkat") ?? null;
   const pulang = today.find((t) => t.type === "pulang") ?? null;
+  const izin = today.find((t) => t.type === "izin") ?? null;
 
   const states: ButtonState[] = [
-    { type: "berangkat", recorded: berangkat, disabled: !!berangkat },
-    { type: "pulang", recorded: pulang, disabled: !!pulang },
+    { type: "berangkat", recorded: berangkat, disabled: !!berangkat || !!izin },
+    { type: "pulang", recorded: pulang, disabled: !!pulang || !!izin },
   ];
 
   const executePulang = async () => {
@@ -79,7 +98,7 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         if (res.status === 409) {
-          toast.error(COPY.attendance.duplicate);
+          toast.error(body.error || COPY.attendance.duplicate);
         } else {
           toast.error(body.error || COPY.attendance.failedRecord);
         }
@@ -114,7 +133,11 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
     }
   };
 
-  const ensurePermissionsThenRun = async (action: AttendanceType) => {
+  const ensurePermissionsThenRun = async (action: "berangkat" | "pulang") => {
+    if (izin) {
+      toast.error("Hari ini Anda tercatat Izin");
+      return;
+    }
     if (action === "pulang" && !berangkat) {
       toast.error("Absen berangkat dulu sebelum absen pulang");
       return;
@@ -158,17 +181,110 @@ export function AttendanceButtons({ today, onRecorded, onBerangkatClick }: Atten
     );
   };
 
+  const handleCancelIzin = async () => {
+    if (!izin) return;
+    setCancellingIzin(true);
+    try {
+      const res = await fetch(`/api/attendance/${izin.id}`, {
+        method: "DELETE",
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(body.error || "Gagal membatalkan izin");
+        return;
+      }
+      toast.success(COPY.attendance.izinCancelled);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tutrack-attendance-updated"));
+      }
+      onIzinCancelled?.();
+    } catch {
+      toast.error("Gagal membatalkan izin");
+    } finally {
+      setCancellingIzin(false);
+    }
+  };
+
   return (
     <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {states.map((s) => (
-          <ButtonCard
-            key={s.type}
-            state={s}
-            loading={submitting === s.type || (checkingPerms && !s.disabled)}
-            onClick={() => void ensurePermissionsThenRun(s.type)}
-          />
-        ))}
+      <div className="space-y-4">
+        {izin && (
+          <div className="rounded-xl border border-status-assigned/40 bg-status-assigned/10 p-4 flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-status-assigned/20 text-status-assigned">
+                <FileText className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-tunet-text">
+                    {COPY.attendance.izinTodayBannerTitle}
+                  </p>
+                  <span className="font-mono-data text-[11px] text-status-assigned">
+                    {COPY.attendance.recordedAt(formatTimeWIB(izin.timestamp))}
+                  </span>
+                </div>
+                {izin.notes && (
+                  <p className="text-sm text-tunet-text/90">
+                    Alasan: <span className="font-medium">{izin.notes}</span>
+                  </p>
+                )}
+                {izin.recorded_by_user && (
+                  <p className="text-xs text-tunet-text-muted">
+                    {COPY.attendance.izinRecordedByLeader(izin.recorded_by_user.name)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={cancellingIzin}
+              onClick={handleCancelIzin}
+              className="border-status-assigned/40 text-status-assigned hover:bg-status-assigned/15"
+            >
+              {cancellingIzin ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Undo2 className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              {COPY.attendance.izinCancelButton}
+            </Button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {states.map((s) => (
+            <ButtonCard
+              key={s.type}
+              state={s}
+              loading={submitting === s.type || (checkingPerms && !s.disabled)}
+              onClick={() => void ensurePermissionsThenRun(s.type)}
+            />
+          ))}
+        </div>
+
+        {!berangkat && !pulang && !izin && onIzinClick && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-status-assigned/40 bg-status-assigned/5 px-4 py-3">
+            <div className="flex items-center gap-2.5 text-xs text-tunet-text-muted">
+              <FileText className="h-4 w-4 text-status-assigned shrink-0" />
+              <span>
+                Tidak berangkat hari ini? Kirim keterangan izin dengan alasannya tanpa perlu foto selfie.
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onIzinClick}
+              className="border-status-assigned/50 text-status-assigned hover:bg-status-assigned/15"
+            >
+              <FileText className="mr-1.5 h-3.5 w-3.5" />
+              {COPY.attendance.izinLabel}
+            </Button>
+          </div>
+        )}
       </div>
 
       <PermissionGateDialog
@@ -238,11 +354,15 @@ function ButtonCard({
           >
             <Icon className="h-5 w-5" />
           </div>
-          {state.disabled ? (
+          {state.recorded ? (
             <div className="flex items-center gap-1.5 text-xs text-tunet-text-muted">
               <Check className="h-3.5 w-3.5 text-tunet-green" />
               {COPY.attendance.recorded}
             </div>
+          ) : state.disabled ? (
+            <span className="text-[11px] uppercase tracking-wider text-status-assigned">
+              {COPY.attendance.izinShort}
+            </span>
           ) : loading ? (
             <Loader2 className="h-4 w-4 animate-spin text-tunet-text-muted" />
           ) : (

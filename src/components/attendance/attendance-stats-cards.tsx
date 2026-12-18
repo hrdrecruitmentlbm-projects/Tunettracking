@@ -28,6 +28,7 @@ interface AttendanceStatsCardsProps {
 /** Segment order for the stacked day bar: hadir first, then absences. */
 const DAY_SEGMENTS: Array<{ key: CellStatus; label: string }> = [
   { key: "lengkap", label: "Lengkap" },
+  { key: "izin", label: "Izin" },
   { key: "anomali", label: "Anomali" },
   { key: "alfaPagi", label: "Lupa Pagi" },
   { key: "alfaPulang", label: "Lupa Pulang" },
@@ -182,7 +183,7 @@ export function AttendanceStatsCards({ matrix, loading }: AttendanceStatsCardsPr
         <StatCard
           label={COPY.attendance.adminStatAlfa}
           value={String(totals.tidakHadir)}
-          sub={`${totals.alfaPagi} lupa pagi · ${totals.alfaPulang} lupa pulang · ${totals.alfa} tanpa absen`}
+          sub={`${totals.alfaPagi} lupa pagi · ${totals.alfaPulang} lupa pulang · ${totals.alfa} tanpa absen${totals.izin > 0 ? ` · ${totals.izin} izin` : ""}`}
           icon={UserX}
           tone={totals.tidakHadir > 0 ? "bad" : "good"}
         />
@@ -215,6 +216,7 @@ export function AttendanceStatsCards({ matrix, loading }: AttendanceStatsCardsPr
                 totals.alfaPagi -
                 totals.alfaPulang -
                 totals.alfa -
+                totals.izin -
                 totals.anomali
             )}
           </span>

@@ -38,6 +38,7 @@ export async function GET(request: NextRequest) {
     const clock = getJakartaClock();
     const hasBerangkat = todayRows.some((r) => r.type === "berangkat");
     const hasPulang = todayRows.some((r) => r.type === "pulang");
+    const hasIzin = todayRows.some((r) => r.type === "izin");
 
     return NextResponse.json({
       settings,
@@ -48,6 +49,7 @@ export async function GET(request: NextRequest) {
         currentWibWeekday: clock.weekday,
         hasBerangkat,
         hasPulang,
+        hasIzin,
       },
     });
   } catch (error) {

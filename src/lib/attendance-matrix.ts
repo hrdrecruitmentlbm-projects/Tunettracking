@@ -34,12 +34,13 @@ export const MAX_PLAUSIBLE_MINUTES = 18 * 60;
  */
 export type CellStatus =
   | "lengkap"
+  | "izin"
   | "anomali"
   | "alfaPagi"
   | "alfaPulang"
   | "alfa";
 
-/** Statuses that mean "did not attend". All reduce % kehadiran. */
+/** Statuses that mean "did not attend without excuse". All reduce % kehadiran. */
 export const ABSENT_STATUSES: CellStatus[] = ["alfaPagi", "alfaPulang", "alfa"];
 
 export function isAbsent(status: CellStatus): boolean {
@@ -63,6 +64,12 @@ export interface MatrixCell {
   berangkatSource: AttendanceSource | null;
   /** Client platform used for Pulang punch, if recorded. */
   pulangSource: AttendanceSource | null;
+  /** Excused leave details if status === 'izin'. */
+  izinId: string | null;
+  izinNotes: string | null;
+  izinTimestamp: string | null;
+  izinRecordedBy: string | null;
+  izinRecordedByName: string | null;
   /** Minutes between punches. Null when either punch is missing or anomalous. */
   durationMinutes: number | null;
   photo_file_id: string | null;
@@ -82,13 +89,14 @@ export interface PersonSummary {
   /** Working days in the period (same for everyone). */
   scheduled: number;
   lengkap: number;
+  izin: number;
   anomali: number;
   alfaPagi: number;
   alfaPulang: number;
   alfa: number;
   /** lengkap + anomali */
   hadir: number;
-  /** Alfa across all three absence kinds. */
+  /** Alfa across all three absence kinds (excludes izin). */
   tidakHadir: number;
   /** hadir / scheduled, 0-100. */
   percentage: number;
@@ -98,13 +106,14 @@ export interface PersonSummary {
   averageMinutes: number | null;
   /** Most recent date with any punch, or null. */
   lastPresentDate: string | null;
-  /** Dates with any absence, chronologically. */
+  /** Dates with any unexcused absence, chronologically. */
   absentDates: string[];
 }
 
 export interface DaySummary {
   date: string;
   lengkap: number;
+  izin: number;
   anomali: number;
   alfaPagi: number;
   alfaPulang: number;
@@ -125,6 +134,7 @@ export interface AttendanceMatrix {
   totals: {
     scheduled: number;
     lengkap: number;
+    izin: number;
     anomali: number;
     alfaPagi: number;
     alfaPulang: number;
@@ -197,15 +207,19 @@ export function getNonWorkingDates(startDate: string, endDate: string): string[]
 // ===== Cell status =====
 
 /**
- * Classify one person-day from its raw punches.
+ * Classify one person-day from its raw punches or excused leave (`izin`).
  *
  * A duration of exactly 0 (or negative) is routed to `anomali`, not silently
  * floored to 0 and reported as a complete day.
  */
 export function classifyCell(
   berangkat: string | null,
-  pulang: string | null
+  pulang: string | null,
+  izin?: boolean
 ): { status: CellStatus; durationMinutes: number | null; durationUnreliable: boolean } {
+  if (izin && !berangkat && !pulang) {
+    return { status: "izin", durationMinutes: null, durationUnreliable: false };
+  }
   if (!berangkat && !pulang) {
     return { status: "alfa", durationMinutes: null, durationUnreliable: false };
   }
@@ -236,6 +250,7 @@ export function classifyCell(
 type RawDay = {
   berangkat: AttendanceWithUser | null;
   pulang: AttendanceWithUser | null;
+  izin: AttendanceWithUser | null;
 };
 
 /**
@@ -254,11 +269,13 @@ export function buildMatrix(
   for (const row of rows) {
     if (!row.user_id || !row.attendance_date) continue;
     const key = `${row.user_id}::${row.attendance_date}`;
-    const existing = rawMap.get(key) ?? { berangkat: null, pulang: null };
+    const existing = rawMap.get(key) ?? { berangkat: null, pulang: null, izin: null };
     if (row.type === "berangkat") {
       existing.berangkat = row;
     } else if (row.type === "pulang") {
       existing.pulang = row;
+    } else if (row.type === "izin") {
+      existing.izin = row;
     }
     rawMap.set(key, existing);
   }
@@ -267,12 +284,20 @@ export function buildMatrix(
   const people: PersonSummary[] = [];
   const dayTotals = new Map<
     string,
-    { lengkap: number; anomali: number; alfaPagi: number; alfaPulang: number; alfa: number }
+    {
+      lengkap: number;
+      izin: number;
+      anomali: number;
+      alfaPagi: number;
+      alfaPulang: number;
+      alfa: number;
+    }
   >();
 
   for (const date of workingDates) {
     dayTotals.set(date, {
       lengkap: 0,
+      izin: 0,
       anomali: 0,
       alfaPagi: 0,
       alfaPulang: 0,
@@ -287,6 +312,7 @@ export function buildMatrix(
       role: person.role,
       scheduled: workingDates.length,
       lengkap: 0,
+      izin: 0,
       anomali: 0,
       alfaPagi: 0,
       alfaPulang: 0,
@@ -303,10 +329,11 @@ export function buildMatrix(
 
     for (const date of workingDates) {
       const key = `${person.id}::${date}`;
-      const raw = rawMap.get(key) ?? { berangkat: null, pulang: null };
+      const raw = rawMap.get(key) ?? { berangkat: null, pulang: null, izin: null };
       const classified = classifyCell(
         raw.berangkat?.timestamp ?? null,
-        raw.pulang?.timestamp ?? null
+        raw.pulang?.timestamp ?? null,
+        Boolean(raw.izin)
       );
 
       const cell: MatrixCell = {
@@ -322,6 +349,11 @@ export function buildMatrix(
           raw.pulang?.source === "apk" || raw.pulang?.source === "web"
             ? raw.pulang.source
             : null,
+        izinId: raw.izin?.id ?? null,
+        izinNotes: raw.izin?.notes ?? null,
+        izinTimestamp: raw.izin?.timestamp ?? null,
+        izinRecordedBy: raw.izin?.recorded_by ?? null,
+        izinRecordedByName: raw.izin?.recorded_by_user?.name ?? null,
         durationMinutes: classified.durationMinutes,
         photo_file_id: raw.berangkat?.photo_file_id ?? null,
         todos: raw.berangkat?.todos ?? [],
@@ -331,12 +363,10 @@ export function buildMatrix(
 
       summary[classified.status] += 1;
 
-      // All three absence states count as tidak hadir. Forgetting the morning
-      // punch is not partial credit -- the day is not a complete attendance.
       if (isAbsent(classified.status)) {
         summary.tidakHadir += 1;
         summary.absentDates.push(date);
-      } else {
+      } else if (classified.status !== "izin") {
         summary.hadir += 1;
         summary.lastPresentDate = date;
       }
@@ -375,6 +405,7 @@ export function buildMatrix(
     return {
       date,
       lengkap: b.lengkap,
+      izin: b.izin,
       anomali: b.anomali,
       alfaPagi: b.alfaPagi,
       alfaPulang: b.alfaPulang,
@@ -401,6 +432,7 @@ function summarizeDays(
     days.reduce((acc, d) => acc + pick(d), 0);
 
   const lengkap = sum((d) => d.lengkap);
+  const izin = sum((d) => d.izin);
   const anomali = sum((d) => d.anomali);
   const alfaPagi = sum((d) => d.alfaPagi);
   const alfaPulang = sum((d) => d.alfaPulang);
@@ -426,6 +458,7 @@ function summarizeDays(
   return {
     scheduled: scheduledPerPerson,
     lengkap,
+    izin,
     anomali,
     alfaPagi,
     alfaPulang,
@@ -452,6 +485,7 @@ export function getCell(
 export function countByStatus(matrix: AttendanceMatrix): Record<CellStatus, number> {
   const counts: Record<CellStatus, number> = {
     lengkap: 0,
+    izin: 0,
     anomali: 0,
     alfaPagi: 0,
     alfaPulang: 0,
